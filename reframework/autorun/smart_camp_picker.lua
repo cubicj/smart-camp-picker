@@ -3,6 +3,22 @@ local CONFIG_PATH = "SmartCampPicker/config.json"
 
 local config = { enabled = true }
 
+local function vec3_plain(pos)
+    if not pos then return nil end
+    local ok, x, y, z = pcall(function()
+        return pos.x, pos.y, pos.z
+    end)
+    if not ok then return nil end
+    return { x = x, y = y, z = z }
+end
+
+local function distance3(a, b)
+    local dx = a.x - b.x
+    local dy = a.y - b.y
+    local dz = a.z - b.z
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
 local function load_config()
     local ok, data = pcall(json.load_file, CONFIG_PATH)
     if ok and data and type(data.enabled) == "boolean" then
@@ -39,10 +55,12 @@ local function safe_hook(method, pre, post)
 end
 
 local navmesh_data = {}
+local navmesh_meta = {}
 for stage = 0, 4 do
     local data = json.load_file("SmartCampPicker/navmesh_distances/stage_" .. stage .. ".json")
     if data and data.areas then
         navmesh_data[stage] = {}
+        navmesh_meta[stage] = { camps = data.camps or {} }
         for area_key, area_data in pairs(data.areas) do
             navmesh_data[stage][area_key] = area_data.distances
         end
@@ -55,6 +73,29 @@ local function lookup_distance(target_stage, target_area, camp_id)
     local area_distances = stage_data[tostring(target_area)]
     if not area_distances then return nil end
     return area_distances[tostring(camp_id)]
+end
+
+local function find_camp_id_by_pos(stage, pos)
+    local meta = navmesh_meta[stage]
+    if not meta or not pos then return nil end
+
+    local best_id = nil
+    local best_dist = math.huge
+    for _, camp in ipairs(meta.camps) do
+        local camp_pos = camp.pos
+        if camp_pos then
+            local d = distance3(pos, { x = camp_pos[1], y = camp_pos[2], z = camp_pos[3] })
+            if d < best_dist then
+                best_id = camp.campID
+                best_dist = d
+            end
+        end
+    end
+
+    if best_id ~= nil and best_dist <= 50 then
+        return best_id
+    end
+    return nil
 end
 
 load_config()
@@ -115,9 +156,19 @@ local ok, err = pcall(function()
             local ok_c, camp_id = pcall(function() return sp.CampID end)
             if not ok_c then goto continue end
 
+            local beacon_vec = nil
+            pcall(function()
+                local beacon = sp:get_BeaconGimmick()
+                if beacon then
+                    beacon_vec = vec3_plain(beacon:call("getPos"))
+                end
+            end)
+
+            local matched_camp_id = find_camp_id_by_pos(stage, beacon_vec)
+            local effective_camp_id = matched_camp_id or camp_id
             local min_dist = nil
             for _, area in ipairs(target_areas) do
-                local d = lookup_distance(stage, area, camp_id)
+                local d = lookup_distance(stage, area, effective_camp_id)
                 if d and (not min_dist or d < min_dist) then
                     min_dist = d
                 end

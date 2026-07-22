@@ -8,6 +8,7 @@ Automatically picks the closest camp when accepting a quest, using navmesh dista
 
 - Selects the nearest camp based on actual in-game travel distance
 - Navmesh distance data for all 5 field stages
+- Covers all 52 camps on every map, including unlockable pop-up camps
 - Handles multi-target quests (considers all target monsters)
 - Filters out town departure points
 - Toggle on/off via REFramework menu
@@ -18,7 +19,7 @@ The game's navigation mesh measures real walking distances between every camp an
 
 ## Requirements
 
-- [REFramework](https://www.nexusmods.com/monsterhunterwilds/mods/39)
+- [REFramework](https://www.nexusmods.com/monsterhunterwilds/mods/93)
 
 ## Installation
 
@@ -38,7 +39,7 @@ The mod is enabled by default. To toggle:
 
 ## Credits
 
-Inspired by [Auto-Select Nearest Camp](https://www.nexusmods.com/monsterhunterwilds/mods/571) by Armarui.
+Inspired by [Auto-Select Nearest Camp](https://www.nexusmods.com/monsterhunterwilds/mods/3030) by Armarui.
 
 ## License
 

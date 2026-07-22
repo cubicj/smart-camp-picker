@@ -56,6 +56,8 @@ end
 
 local navmesh_data = {}
 local navmesh_meta = {}
+local loaded_stages = 0
+local loaded_camps = 0
 for stage = 0, 4 do
     local data = json.load_file("SmartCampPicker/navmesh_distances/stage_" .. stage .. ".json")
     if data and data.areas then
@@ -64,6 +66,8 @@ for stage = 0, 4 do
         for area_key, area_data in pairs(data.areas) do
             navmesh_data[stage][area_key] = area_data.distances
         end
+        loaded_stages = loaded_stages + 1
+        loaded_camps = loaded_camps + #navmesh_meta[stage].camps
     end
 end
 
@@ -108,7 +112,6 @@ local ok, err = pcall(function()
 
     local hook_storage = {
         quest_accept_ui = nil,
-        start_point_list = nil,
         accept_list = nil,
         target_camp_index = nil,
         need_apply = false,
@@ -116,7 +119,6 @@ local ok, err = pcall(function()
 
     local function reset_hook_storage()
         hook_storage.quest_accept_ui = nil
-        hook_storage.start_point_list = nil
         hook_storage.accept_list = nil
         hook_storage.target_camp_index = nil
         hook_storage.need_apply = false
@@ -193,10 +195,7 @@ local ok, err = pcall(function()
         end
     end
 
-    safe_hook(initStartPointList, function(args)
-        hook_storage.start_point_list = sdk.to_managed_object(args[2])
-        return sdk.PreHookResult.CALL_ORIGINAL
-    end, function(retval)
+    safe_hook(initStartPointList, nil, function(retval)
         if not config.enabled then return retval end
         calculate_target()
         return retval
@@ -208,10 +207,6 @@ local ok, err = pcall(function()
         return sdk.PreHookResult.CALL_ORIGINAL
     end, function(retval)
         if not config.enabled or not hook_storage.quest_accept_ui then return retval end
-
-        pcall(function()
-            hook_storage.start_point_list = hook_storage.quest_accept_ui._StartPointList
-        end)
 
         calculate_target()
 
@@ -226,7 +221,7 @@ local ok, err = pcall(function()
     end, function(retval)
         if not hook_storage.need_apply or not hook_storage.quest_accept_ui then return retval end
 
-        local current = 0
+        local current = nil
         pcall(function()
             current = hook_storage.quest_accept_ui.CurrentSelectStartPointIndex
         end)
@@ -274,6 +269,11 @@ re.on_draw_ui(function()
         if chk then
             config.enabled = val
             save_config()
+        end
+        if loaded_stages == 5 then
+            imgui.text(string.format("Data: %d/5 stages, %d camps", loaded_stages, loaded_camps))
+        else
+            imgui.text_colored(string.format("Data: %d/5 stages loaded", loaded_stages), 0xFF4040FF)
         end
         imgui.tree_pop()
     end

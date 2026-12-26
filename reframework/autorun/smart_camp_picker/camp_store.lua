@@ -4,7 +4,6 @@ Store.__index = Store
 
 local SHIPPED_DIR = "SmartCampPicker/navmesh_distances"
 local COLLECTED_DIR = "SmartCampPicker/collected"
-local STATE_PATH = COLLECTED_DIR .. "/state.json"
 local CAMP_RADIUS_SQUARED = 50 * 50
 local TIME_BUDGET = 0.002
 local QUERY_BUDGET = 100
@@ -53,15 +52,6 @@ local function valid_distance(value)
     return finite(value) and value >= 0
 end
 
-local function same_distances(a, b)
-    if not a or not b then return a == b end
-    if #a ~= #b then return false end
-    for index, value in ipairs(a) do
-        if value ~= b[index] then return false end
-    end
-    return true
-end
-
 local function array_length(value)
     if type(value) ~= "table" then return nil end
     local length, count = #value, 0
@@ -90,7 +80,7 @@ local function copy_map(values)
     return result
 end
 
-local function new_stage(camps, areas, shipped)
+local function new_stage(camps, areas, shipped, order, sequence)
     local paired = {}
     if shipped then
         for _, camp in ipairs(camps) do
@@ -107,8 +97,8 @@ local function new_stage(camps, areas, shipped)
         camps = camps,
         areas = areas,
         area_count = area_count,
-        saved_camp_count = #camps,
-        saved_areas = copy_map(areas),
+        order = order or {},
+        sequence = sequence or 0,
     }
 end
 
@@ -165,28 +155,22 @@ local function read_collected(data)
     return camps, areas
 end
 
-local function read_state(data)
-    if not data or data.version ~= 1 or type(data.measuring) ~= "boolean" then return nil end
-    local order = data.order
-    if order == nil then order = {} end
+local function read_order(order)
     if type(order) ~= "table" then return nil end
 
     local latest = 0
-    for stage, sequences in pairs(order) do
-        if not integer_key(stage) or type(sequences) ~= "table" then return nil end
-        for key, sequence in pairs(sequences) do
-            if not integer_key(key) or type(sequence) ~= "number"
-                or not math.tointeger(sequence) or sequence < 0 then
-                return nil
-            end
-            latest = math.max(latest, math.tointeger(sequence))
+    for key, sequence in pairs(order) do
+        if not integer_key(key) or type(sequence) ~= "number"
+            or not math.tointeger(sequence) or sequence < 0 then
+            return nil
         end
+        latest = math.max(latest, math.tointeger(sequence))
     end
-    return order, latest, data.measuring
+    return order, latest
 end
 
 function camp_store.new(io)
-    local order, sequence, measuring_off = read_state(load(io, STATE_PATH))
+    local guard_ok, guard_active = pcall(io.read_guard)
     local store = setmetatable({
         io = io,
         shipped = {},
@@ -199,9 +183,7 @@ function camp_store.new(io)
         map_count = 0,
         camp_count = 0,
         area_count = 0,
-        measuring_off = measuring_off or false,
-        order = order or {},
-        sequence = sequence or 0,
+        measuring_off = guard_ok and guard_active == true,
     }, Store)
     for _, stage in ipairs(io.list_stages(SHIPPED_DIR)) do
         local shipped = read_shipped(load(io, stage_path(SHIPPED_DIR, stage)), stage)
@@ -213,9 +195,11 @@ function camp_store.new(io)
     end
     for _, stage in ipairs(io.list_stages(COLLECTED_DIR)) do
         store.persisted_stages[stage] = true
-        local camps, areas = read_collected(load(io, stage_path(COLLECTED_DIR, stage)))
+        local saved = load(io, stage_path(COLLECTED_DIR, stage))
+        local camps, areas = read_collected(saved)
         if camps then
-            local data = new_stage(camps, areas, store.shipped[stage])
+            local order, sequence = read_order(saved.order)
+            local data = new_stage(camps, areas, store.shipped[stage], order, sequence)
             store.stages[stage] = data
             if data.area_count > 0 then
                 store.map_count = store.map_count + 1
@@ -262,8 +246,9 @@ function Store:record_camps(stage, positions)
     end
 end
 
-local function write_state(store, measuring)
-    return dump(store.io, STATE_PATH, { version = 1, measuring = measuring, order = store.order })
+local function write_guard(store, active)
+    local ok, written = pcall(store.io.write_guard, active)
+    return ok and written == true
 end
 
 local function area_precedes(a, b)
@@ -313,8 +298,6 @@ end
 
 local function measure(self, stage, areas, query, clock, started_at, due_only)
     local data = get_stage(self, stage)
-    local stage_key = tostring(math.tointeger(stage))
-    local sequences = self.order[stage_key] or {}
     local pending = {}
     local visit = self.visit and self.visit.stage == stage and self.visit
     local camp_count, measured, total = #data.camps, 0, 0
@@ -330,7 +313,7 @@ local function measure(self, stage, areas, query, clock, started_at, due_only)
         end
         if not due_only or not visit.areas[key] then
             pending[#pending + 1] = {
-                key = key, number = number, pos = pos, complete = complete, sequence = sequences[key] or 0,
+                key = key, number = number, pos = pos, complete = complete, sequence = data.order[key] or 0,
             }
         end
     end
@@ -338,7 +321,7 @@ local function measure(self, stage, areas, query, clock, started_at, due_only)
     if camp_count == 0 or #pending == 0 or self.measuring_off then return false end
 
     table.sort(pending, area_precedes)
-    if not write_state(self, true) then return false end
+    if not write_guard(self, true) then return false end
 
     local results, found_path, queries, attempted = {}, false, 0, 0
     for index, area in ipairs(pending) do
@@ -352,6 +335,7 @@ local function measure(self, stage, areas, query, clock, started_at, due_only)
         attempted = index
         if distances then results[#results + 1] = { area = area, distances = distances } end
     end
+    self.guard_clear_pending = not write_guard(self, false)
 
     if found_path then
         for _, result in ipairs(results) do
@@ -365,22 +349,18 @@ local function measure(self, stage, areas, query, clock, started_at, due_only)
                 data.area_count = data.area_count + 1
                 self.area_count = self.area_count + 1
             end
-            if not same_distances(previous, distances) then
-                data.areas[area.key] = distances
-                self.dirty[stage] = true
-            end
+            data.areas[area.key] = distances
             if not area.complete then self.current.measured = self.current.measured + 1 end
-            self.sequence = self.sequence + 1
-            sequences[area.key] = self.sequence
+            data.sequence = data.sequence + 1
+            data.order[area.key] = data.sequence
             finish_visit_area(visit, area.key)
         end
-        if #results > 0 then self.order[stage_key] = sequences end
     end
     local stored = found_path and #results > 0
+    if stored then self.dirty[stage] = true end
     if due_only then
         for index = 1, attempted do finish_visit_area(visit, pending[index].key) end
     end
-    self.state_pending = not write_state(self, false)
     return stored
 end
 
@@ -444,14 +424,6 @@ function Store:select(stage, target_areas, candidates)
     return best_index
 end
 
-local function stage_changed(data)
-    if #data.camps ~= data.saved_camp_count then return true end
-    for key, distances in pairs(data.areas) do
-        if not same_distances(data.saved_areas[key], distances) then return true end
-    end
-    return false
-end
-
 local function write_stage(store, stage, data)
     local camps = {}
     if data then
@@ -459,18 +431,13 @@ local function write_stage(store, stage, data)
             camps[index] = { camp.x, camp.y, camp.z }
         end
     end
-    local value = { version = 1, camps = camps, areas = data and data.areas or {} }
+    local value = { version = 1, camps = camps, areas = data and data.areas or {}, order = data and data.order or {} }
     return dump(store.io, stage_path(COLLECTED_DIR, stage), value)
 end
 
 function Store:flush()
     for stage in pairs(self.dirty) do
-        local data = self.stages[stage]
-        if not self.resetting_stages[stage] and not stage_changed(data) then
-            self.dirty[stage] = nil
-        elseif write_stage(self, stage, data) then
-            data.saved_camp_count = #data.camps
-            data.saved_areas = copy_map(data.areas)
+        if write_stage(self, stage, self.stages[stage]) then
             self.persisted_stages[stage] = true
             self.dirty[stage] = nil
             self.resetting_stages[stage] = nil
@@ -482,7 +449,7 @@ function Store:flush()
             self.resetting_stages[stage] = nil
         end
     end
-    if self.state_pending then self.state_pending = not write_state(self, false) end
+    if self.guard_clear_pending then self.guard_clear_pending = not write_guard(self, false) end
 end
 
 function Store:reset()
@@ -494,10 +461,8 @@ function Store:reset()
     self.area_count = 0
     self.current = nil
     self.visit = nil
-    self.order = {}
-    self.sequence = 0
     self.measuring_off = false
-    self.state_pending = true
+    self.guard_clear_pending = true
     self:flush()
 end
 

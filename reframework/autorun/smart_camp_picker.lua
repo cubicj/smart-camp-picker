@@ -50,9 +50,38 @@ end
 
 local shipped_dir = "SmartCampPicker/navmesh_distances"
 local collected_dir = "SmartCampPicker/collected"
-local state_path = collected_dir .. "/state.json"
+local guard_path = collected_dir .. "/measuring.txt"
 local shipped_paths = glob_data(shipped_dir, [[stage_[0-9]+\.json]])
-local collected_paths = glob_data(collected_dir, [[(stage_[0-9]+|state)\.json]])
+local collected_paths = glob_data(collected_dir, [[stage_[0-9]+\.json]])
+
+local guard_read = false
+local guard_file
+local function read_guard()
+    local file = io.open(guard_path, "rb")
+    if not file then return false end
+    local value, read_error = file:read(1)
+    file:close()
+    guard_read = not read_error
+    return value == "1"
+end
+
+local function write_guard(active)
+    if not guard_read then
+        local file = io.open(guard_path, "a+b")
+        if not file then return false end
+        local start = file:seek("set", 0)
+        local value, read_error
+        if start then value, read_error = file:read(1) end
+        file:close()
+        if not start or read_error or (active and value == "1") then return false end
+        guard_read = true
+    end
+    if not guard_file then guard_file = io.open(guard_path, "r+b") end
+    if not guard_file or not guard_file:seek("set", 0) then return false end
+    if not guard_file:write(active and "1" or "0") then return false end
+    if not guard_file:flush() then return false end
+    return true
+end
 
 local function stage_range(last)
     local stages = {}
@@ -78,16 +107,6 @@ local function list_stages(dir)
 end
 
 local function load_data(path)
-    if path == state_path and collected_paths then
-        local found = false
-        for _, name in ipairs(collected_paths) do
-            if name:gsub("\\", "/") == path then
-                found = true
-                break
-            end
-        end
-        if not found then return nil end
-    end
     local ok, value = pcall(json.load_file, path)
     if ok then return value end
 end
@@ -99,6 +118,8 @@ local store = camp_store.new({
         return ok and written == true
     end,
     list_stages = list_stages,
+    read_guard = read_guard,
+    write_guard = write_guard,
 })
 
 local collecting = false
@@ -145,16 +166,20 @@ local function measure_current_stage(started_at, trigger)
 end
 
 local function collect_screen(record)
-    local started_at = clock()
     collect(function()
+        local started_at = clock()
+        last_attempt = started_at
         pcall(record)
         pcall(measure_current_stage, started_at, "screen")
         store:flush()
     end)
 end
 
-local function collect_playing(trigger)
+local function collect_playing(trigger, interval)
+    if not config.enabled or not game.query or collecting then return end
     local started_at = clock()
+    if started_at - last_attempt < interval then return end
+    last_attempt = started_at
     collect(function()
         pcall(measure_current_stage, started_at, trigger)
         store:flush()
@@ -255,7 +280,7 @@ local ok, err = pcall(function()
     end)
 
     safe_hook(initStartPoint, function(args)
-        defer_ordinary_play()
+        if config.enabled then defer_ordinary_play() end
         reset_hook_storage()
         hook_storage.quest_accept_ui = sdk.to_managed_object(args[2])
         return sdk.PreHookResult.CALL_ORIGINAL
@@ -320,7 +345,7 @@ pcall(function()
     local initFastTravelList = find_method("app.cGUI060101CommonList", "initFastTravelList()")
     local fast_travel_ui
     safe_hook(initFastTravelList, function(args)
-        defer_ordinary_play()
+        if config.enabled then defer_ordinary_play() end
         fast_travel_ui = nil
         if config.enabled then fast_travel_ui = sdk.to_managed_object(args[2]) end
         return sdk.PreHookResult.CALL_ORIGINAL
@@ -341,13 +366,7 @@ end)
 pcall(function()
     local queryWayPoint = find_method("app.CharacterUtil", "queryWayPoint")
     safe_hook(queryWayPoint, function()
-        if config.enabled and game.query and not collecting then
-            local now = clock()
-            if now - last_attempt >= 5 then
-                last_attempt = now
-                collect_playing("path")
-            end
-        end
+        collect_playing("path", 5)
         return sdk.PreHookResult.CALL_ORIGINAL
     end, nil)
 end)
@@ -355,7 +374,7 @@ end)
 pcall(function()
     local evQuestFlowChanged = find_method("app.MissionManager", "evQuestFlowChanged")
     safe_hook(evQuestFlowChanged, function()
-        if config.enabled then collect_playing("quest") end
+        collect_playing("quest", 1)
         return sdk.PreHookResult.CALL_ORIGINAL
     end, nil)
 end)

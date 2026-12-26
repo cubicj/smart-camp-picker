@@ -1,0 +1,423 @@
+package.path = "reframework/autorun/?.lua;" .. package.path
+
+local camp_store = require("smart_camp_picker.camp_store")
+
+local shipped_dir = "SmartCampPicker/navmesh_distances"
+local collected_dir = "SmartCampPicker/collected"
+local state_path = collected_dir .. "/state.json"
+
+local function stage_path(dir, stage)
+    return dir .. "/stage_" .. stage .. ".json"
+end
+
+local function copy(value, json_write)
+    if type(value) ~= "table" then return value end
+    if json_write and next(value) == nil then return nil end
+    local result = {}
+    for key, item in pairs(value) do
+        result[key] = copy(item, json_write)
+    end
+    return result
+end
+
+local function equal(actual, expected, label)
+    assert(actual == expected, label .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual))
+end
+
+local function memory_io(files)
+    local writes = {}
+    return {
+        load = function(path) return copy(files[path]) end,
+        dump = function(path, data)
+            writes[#writes + 1] = path
+            files[path] = copy(data, true)
+            return true
+        end,
+        list_stages = function(dir)
+            local stages = {}
+            for path in pairs(files) do
+                local stage = path:match("^" .. dir .. "/stage_(%-?%d+)%.json$")
+                if stage then stages[#stages + 1] = tonumber(stage) end
+            end
+            return stages
+        end,
+    }, writes
+end
+
+local function pos(x, y, z)
+    return { x = x, y = y or 0, z = z or 0 }
+end
+
+local function shipped_camp(id, x, y, z)
+    return { campID = id, pos = { x, y or 0, z or 0 }, source = "beacon" }
+end
+
+local function known_camps()
+    local shipped_path = stage_path(shipped_dir, 0)
+    local path = stage_path(collected_dir, 0)
+    local files = { [shipped_path] = { stage = 0, camps = { shipped_camp(1, 0) }, areas = {} } }
+    local io, writes = memory_io(files)
+    local store = camp_store.new(io)
+    equal(store.shipped_stages, 1, "loaded shipped stages")
+    equal(store.shipped_camps, 1, "loaded shipped camps")
+    store:record_camps(0, { pos(1), pos(50) })
+    store:flush()
+    equal(#writes, 0, "known beacons do not create a collected file")
+    store:record_camps(0, { pos(51), pos(52) })
+    equal(#writes, 0, "recording only changes memory")
+    store:flush()
+    equal(#files[path].camps, 2, "the new beacon is recorded once alongside shipped camps")
+    equal(files[path].camps[2][1], 51, "new camp position is retained")
+end
+
+local function close_shipped_camps()
+    local path = stage_path(collected_dir, 2)
+    local files = {
+        [stage_path(shipped_dir, 2)] = {
+            stage = 2,
+            camps = { shipped_camp(3, 952, -142, -180), shipped_camp(6, 918, -112, -201) },
+            areas = {},
+        },
+        [path] = { version = 1, camps = { { 918, -112, -201 } }, areas = { ["1"] = { 42 } } },
+    }
+    local io, writes = memory_io(files)
+    local store = camp_store.new(io)
+    store:flush()
+    equal(#writes, 0, "loading shipped additions alone does not write")
+    store:record_camps(2, { pos(2000) })
+    store:flush()
+    equal(#files[path].camps, 3, "two close shipped camps and a new camp")
+    equal(files[path].camps[1][1], 918, "collected camp keeps its slot")
+    equal(files[path].camps[2][1], 952, "unpaired shipped camp is appended")
+    equal(files[path].areas["1"][1], 42, "existing distance keeps its camp")
+end
+
+known_camps()
+close_shipped_camps()
+
+local function still_clock()
+    return 0
+end
+
+local function measuring_and_no_path()
+    local path = stage_path(collected_dir, 12)
+    local files = {
+        [path] = {
+            version = 1,
+            camps = { { 0, 0, 0 }, { 60, 0, 0 } },
+            areas = { ["3"] = { 23, 24 }, ["4"] = { 33, 34 } },
+        },
+    }
+    local io = memory_io(files)
+    local store = camp_store.new(io)
+    local areas = { pos(4, 3), pos(10), pos(20), pos(30) }
+    local guarded = true
+    local function query(camp, area)
+        guarded = guarded and files[state_path].measuring == true
+        if area == areas[1] then return false end
+        if area == areas[2] then return camp.x == 0 and 1.5 or false end
+        if camp.x == 0 then return 100 end
+        if area == areas[3] then return nil end
+        error("query raised")
+    end
+    equal(store:measure(12, areas, query, still_clock, 0), true, "successful areas are stored")
+    equal(guarded, true, "guard is on during each query")
+    equal(files[state_path].measuring, false, "guard is cleared after a query raises")
+    store:flush()
+    local distances = files[path].areas
+    equal(distances["1"][1], 5, "straight-line fallback uses the beacon and area positions")
+    equal(distances["1"][2], 56, "straight-line fallback is rounded")
+    equal(distances["2"][1], 2, "query distance is rounded")
+    equal(distances["2"][2], 50, "a successful area can include a fallback")
+    equal(distances["3"][1], 23, "nil preserves an area's previous values")
+    equal(distances["4"][1], 33, "a raised error preserves an area's previous values")
+    equal(files[state_path].order["12"]["3"], nil, "a failed area keeps its sequence")
+    equal(store:measure(12, areas, function() return false end, still_clock, 0), false, "all false stores nothing")
+    store:flush()
+    equal(files[path].areas["2"][1], 2, "all false preserves existing distances")
+end
+
+local function order_across_restarts()
+    local path = stage_path(collected_dir, 12)
+    local files = {
+        [path] = {
+            version = 1,
+            camps = { { 0, 0, 0 }, { 60, 0, 0 } },
+            areas = { ["1"] = { 1, 1 }, ["2"] = { 2, 2 }, ["4"] = { 4 } },
+        },
+        [state_path] = { version = 1, measuring = false, order = { ["12"] = { ["1"] = 10 } } },
+    }
+    local io = memory_io(files)
+    local areas = { pos(1), pos(2), pos(3), pos(4) }
+    local function expired_clock() return 0.002 end
+
+    for _, expected in ipairs({ 3, 4, 2, 1, 3 }) do
+        local store = camp_store.new(io)
+        local queried = {}
+        local stored = store:measure(12, areas, function(_, area)
+            queried[#queried + 1] = area.x
+            return area.x
+        end, expired_clock, 0)
+        store:flush()
+        equal(stored, true, "the first area runs with an expired time budget")
+        equal(table.concat(queried, ","), expected .. "," .. expected, "area order after restart")
+    end
+end
+
+local function query_budget()
+    local io = memory_io({})
+    local store = camp_store.new(io)
+    local camps = {}
+    for index = 1, 50 do camps[index] = pos(index * 60) end
+    store:record_camps(12, camps)
+    local calls = 0
+    local areas = { pos(1), pos(2), pos(3) }
+    store:measure(12, areas, function()
+        calls = calls + 1
+        return 7
+    end, still_clock, 0)
+    equal(calls, 100, "query budget stops before another complete area")
+    equal(store:status().current.measured, 2, "budget stores two complete areas")
+end
+
+local function crash_guard()
+    local files = {
+        [state_path] = { version = 1, measuring = true },
+        [stage_path(shipped_dir, 0)] = { stage = 0, camps = { shipped_camp(1, 0) }, areas = {} },
+    }
+    local io, writes = memory_io(files)
+    local calls = 0
+    local function query()
+        calls = calls + 1
+        return 1
+    end
+    for _ = 1, 2 do
+        local store = camp_store.new(io)
+        equal(store:status().measuring_off, true, "a persisted guard disables measurements")
+        equal(store:measure(0, { pos(1) }, query, still_clock, 0), false, "crash guard blocks measurement")
+    end
+    equal(#writes, 0, "a crash guard is left on disk")
+    files[state_path] = nil
+    for _, reject in ipairs({ function() return false end, function() error("write failed") end }) do
+        io.dump = reject
+        local store = camp_store.new(io)
+        equal(store:measure(0, { pos(1) }, query, still_clock, 0), false, "an unwritten guard blocks measurement")
+    end
+    equal(calls, 0, "guarded paths never query")
+end
+
+local function no_measurement()
+    local io, writes = memory_io({})
+    local store = camp_store.new(io)
+    local calls = 0
+    local function query()
+        calls = calls + 1
+        return 1
+    end
+    equal(store:measure(12, { pos(1) }, query, still_clock, 0), false, "no known camps")
+    equal(store:status().current.total, 1, "status reflects the areas passed without camps")
+    equal(store:status().current.measured, 0, "no camps leaves the area unmeasured")
+    store:record_camps(12, { pos(0) })
+    equal(store:measure(12, {}, query, still_clock, 0), false, "no areas")
+    equal(store:status().current.total, 0, "status reflects an empty area list")
+    equal(store:status().current.camps, 1, "status still counts the known camp")
+    equal(#writes, 0, "a no-op measurement writes nothing")
+    equal(calls, 0, "a no-op measurement queries nothing")
+end
+
+measuring_and_no_path()
+order_across_restarts()
+query_budget()
+crash_guard()
+no_measurement()
+
+local function selection()
+    local files = {
+        [stage_path(shipped_dir, 0)] = {
+            stage = 0,
+            camps = { shipped_camp(1, 0), shipped_camp(2, 60), shipped_camp(3, 120), shipped_camp(4, 180) },
+            areas = {
+                ["1"] = { center = { 0, 0, 0 }, distances = { ["1"] = 10, ["2"] = 30, ["3"] = 20, ["4"] = 40 } },
+                ["2"] = { center = { 0, 0, 0 }, distances = { ["1"] = 100, ["2"] = 80, ["3"] = 90, ["4"] = 1 } },
+                ["4"] = { center = { 0, 0, 0 }, distances = { ["1"] = 1 } },
+            },
+        },
+        [stage_path(collected_dir, 0)] = {
+            version = 1,
+            camps = { { 0, 0, 0 }, { 60, 0, 0 }, { 120, 0, 0 }, { 180, 0, 0 } },
+            areas = { ["1"] = { 900, 1, 800 }, ["2"] = { 55, 2, 77, 110 }, ["3"] = { 5, 5 }, ["4"] = { 9, 7 } },
+        },
+    }
+    local io = memory_io(files)
+    local store = camp_store.new(io)
+    local candidates = {
+        { index = 7 },
+        { index = 4, pos = pos(500) },
+        { index = 11, pos = pos(42) },
+        { index = 0, pos = pos(0) },
+        { index = 25, pos = pos(120) },
+        { index = 16, pos = pos(180) },
+    }
+    equal(store:select(0, { 1 }, candidates), 0, "greater shipped coverage uses only shipped values")
+    equal(store:select(0, { 2 }, candidates), 11, "equal coverage uses measured values and the nearest beacon")
+    equal(store:select(0, { 1, 2 }, candidates), 11, "minimum across target areas wins")
+    equal(store:select(0, { 3 }, candidates), 11, "equal scores keep the earlier candidate")
+    equal(store:select(0, { 4 }, candidates), 11, "greater measured coverage uses only measured values")
+    equal(store:select(0, { 99 }, candidates), nil, "without any distance the game keeps its selection")
+    equal(store:select(0, { 1 }, { candidates[1], candidates[2] }), nil, "missing and unmatched beacons have no value")
+end
+
+selection()
+
+local function storage_and_open_stages()
+    local path = stage_path(collected_dir, 12)
+    local files = {}
+    local io, writes = memory_io(files)
+    local dump = io.dump
+    local failures = 0
+    io.dump = function(write_path, value)
+        if write_path == path and failures < 2 then
+            failures = failures + 1
+            if failures == 1 then return false end
+            error("stage write failed")
+        end
+        return dump(write_path, value)
+    end
+
+    local store = camp_store.new(io)
+    store:record_camps(12, { pos(0), pos(60) })
+    local areas = { pos(10) }
+    local function query(camp) return camp.x + 10 end
+    equal(store:measure(12.0, areas, query, still_clock, 0), true, "an unshipped stage measures")
+    store:flush()
+    equal(files[path], nil, "a false write leaves the stage unsaved")
+    store:flush()
+    equal(files[path], nil, "a raised write leaves the stage unsaved")
+    store:flush()
+    store = camp_store.new(io)
+    local candidates = { { index = 19, pos = pos(0) }, { index = 2, pos = pos(60) } }
+    equal(store:select(12, { 1.0 }, candidates), 19, "an unshipped stage selects after retry and reload")
+    equal(store:status().areas, 1, "reload counts measured areas")
+    store:measure(12, areas, query, still_clock, 0)
+    local write_count = #writes
+    store:flush()
+    equal(#writes, write_count, "identical results do not rewrite a stage")
+    store:measure(12, areas, function() return 5 end, still_clock, 0)
+    store:measure(12, areas, query, still_clock, 0)
+    write_count = #writes
+    store:flush()
+    equal(#writes, write_count, "a change reverted before flush matches the saved stage")
+    for _, written_path in ipairs(writes) do
+        assert(written_path == path or written_path == state_path, written_path)
+    end
+end
+
+local function shipped_fixture(stage)
+    return {
+        stage = stage,
+        camps = { shipped_camp(1, 0), shipped_camp(2, 60) },
+        areas = { ["1"] = { center = { 0, 0, 0 }, distances = { ["1"] = 10, ["2"] = 60 } } },
+    }
+end
+
+local function damaged_files()
+    local path = stage_path(collected_dir, 0)
+    local healthy_path = stage_path(collected_dir, 12)
+    local shipped_path = stage_path(shipped_dir, 0)
+    local broken_shipped_path = stage_path(shipped_dir, 5)
+    local candidates = { { index = 4, pos = pos(0) }, { index = 7, pos = pos(60) } }
+    local bad_distances = {
+        { 1, 2, 3 }, { -1, 2 }, { math.huge, 2 }, { 0 / 0, 2 }, { false, 2 }, { [1] = 5, [3] = 6 },
+    }
+    local bad_values = { "file is not a table", { version = 2 }, { version = 1, areas = true } }
+    for _, distances in ipairs(bad_distances) do
+        bad_values[#bad_values + 1] = {
+            version = 1, camps = { { 0, 0, 0 }, { 60, 0, 0 } }, areas = { ["1"] = { 90, 1 }, ["2"] = distances },
+        }
+    end
+    for _, camp in ipairs({ { 0, 0 }, { 0, 0, math.huge }, { 0, 0, 0, 0 } }) do
+        bad_values[#bad_values + 1] = { version = 1, camps = { { 0, 0, 0 }, camp }, areas = { ["1"] = { 90, 1 } } }
+    end
+    for _, bad in ipairs(bad_values) do
+        local files = {
+            [path] = bad,
+            [healthy_path] = { version = 1, camps = { { 0, 0, 0 }, { 60, 0, 0 } }, areas = { ["1"] = { 90, 1 } } },
+            [shipped_path] = shipped_fixture(0),
+            [broken_shipped_path] = { stage = 5, camps = { { campID = 1, pos = { 0 } } }, areas = {} },
+            [state_path] = { version = 1, measuring = true, order = { ["0"] = { ["1"] = "late" } } },
+        }
+        local io = memory_io(files)
+        local store = camp_store.new(io)
+        equal(store.shipped_stages, 1, "malformed shipped data does not count")
+        equal(store.shipped_camps, 2, "only valid shipped camps count")
+        equal(store:select(0, { 1 }, candidates), 4, "a damaged stage uses shipped data")
+        equal(store:select(12, { 1 }, candidates), 7, "damage does not affect other stages")
+        equal(store:status().measuring_off, false, "malformed state does not disable measurement")
+    end
+
+    local files = {
+        [path] = true, [state_path] = true, [shipped_path] = shipped_fixture(0),
+        [broken_shipped_path] = true,
+    }
+    local io = memory_io(files)
+    local load = io.load
+    io.load = function(file)
+        if file == path or file == state_path then error("read failed") end
+        if file == broken_shipped_path then return nil end
+        return load(file)
+    end
+    local store = camp_store.new(io)
+    equal(store.shipped_stages, 1, "nil load skips the shipped stage")
+    equal(store:status().measuring_off, false, "raised state load uses an empty state")
+    equal(store:select(0, { 1 }, candidates), 4, "raised collected load uses shipped data")
+end
+
+local function status_and_reset()
+    local files = {
+        [stage_path(shipped_dir, 0)] = shipped_fixture(0),
+        [stage_path(shipped_dir, 1)] = shipped_fixture(1),
+        [stage_path(collected_dir, 0)] = { version = 1, camps = { { 0, 0, 0 }, { 60, 0, 0 } }, areas = { ["1"] = { 90, 10 } } },
+        [stage_path(collected_dir, 12)] = { version = 1, camps = { { 100, 0, 0 } }, areas = { ["1"] = { 90 }, ["2"] = { 10 } } },
+        [state_path] = { version = 1, measuring = true, order = { ["0"] = { ["1"] = 20 }, ["12"] = { ["1"] = 21 } } },
+    }
+    local io = memory_io(files)
+    local store = camp_store.new(io)
+    equal(store:status().current, nil, "current stage is absent before a measurement attempt")
+    store:record_camps(0, { pos(125) })
+    store:record_camps(7, { pos(80) })
+    local areas = { pos(10), pos(20) }
+    local function query(camp) return camp.x end
+    equal(store:measure(0, areas, query, still_clock, 0), false, "a persisted crash guard still blocks queries")
+    local status = store:status()
+    equal(status.maps, 2, "only measured maps count")
+    equal(status.camps, 4, "count all known camps of measured maps")
+    equal(status.areas, 3, "count all stored areas")
+    equal(status.current.stage, 0, "current refers to the last attempted stage")
+    equal(status.current.camps, 3, "recording appends to the known camps")
+    equal(status.current.measured, 0, "areas missing a camp are incomplete")
+    equal(status.current.total, 2, "current total is the number of passed areas")
+    local candidates = { { index = 1, pos = pos(0) }, { index = 8, pos = pos(60) } }
+    equal(store:select(0, { 1 }, candidates), 8, "selection works with measuring disabled")
+    store:reset()
+    for _, reset_store in ipairs({ store, camp_store.new(io) }) do
+        status = reset_store:status()
+        equal(status.maps, 0, "reset clears measured maps")
+        equal(status.camps, 0, "reset clears collected camp counts")
+        equal(status.areas, 0, "reset clears measured areas")
+        equal(status.current, nil, "reset clears the last measurement")
+        equal(status.measuring_off, false, "reset clears the crash guard")
+        equal(reset_store:select(0, { 1 }, candidates), 1, "reset restores shipped selection")
+        equal(reset_store:select(12, { 1 }, { { index = 4, pos = pos(100) } }), nil, "reset clears unshipped selection")
+    end
+    equal(files[state_path].order, nil, "reset persists an empty sequence map")
+    store = camp_store.new(io)
+    equal(store:measure(0, areas, query, still_clock, 0), true, "measurement resumes after reset and restart")
+    equal(store:status().maps, 1, "new measurements populate status")
+    equal(store:status().camps, 2, "only shipped camps remain after reset")
+    equal(store:status().areas, 2, "new areas populate status")
+    equal(store:measure(12, areas, query, still_clock, 0), false, "reset removes unshipped beacons")
+end
+
+storage_and_open_stages()
+damaged_files()
+status_and_reset()

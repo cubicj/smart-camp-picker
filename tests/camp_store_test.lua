@@ -421,3 +421,207 @@ end
 storage_and_open_stages()
 damaged_files()
 status_and_reset()
+
+local function ordinary_play_order()
+    local files = {
+        [stage_path(collected_dir, 0)] = {
+            version = 1,
+            camps = { { 0, 0, 0 }, { 60, 0, 0 } },
+            areas = { ["1"] = { 1, 1 }, ["2"] = { 2, 2 }, ["4"] = { 4 } },
+        },
+        [state_path] = { version = 1, measuring = false, order = { ["0"] = { ["1"] = 10 } } },
+    }
+    local io, writes = memory_io(files)
+    local store = camp_store.new(io)
+    local areas = { pos(1), pos(2), pos(3), pos(4) }
+    local queried = {}
+    local function query(_, area)
+        queried[#queried + 1] = area.x
+        return area.x
+    end
+
+    for _, expected in ipairs({ 3, 4, 2, 1 }) do
+        queried = {}
+        equal(store:needs_measuring(0), true, "the visit has a due area")
+        equal(store:measure_one(0, areas, query, still_clock), true, "one due area is stored")
+        equal(table.concat(queried, ","), expected .. "," .. expected, "one whole area in measurement order")
+    end
+    equal(store:needs_measuring(0), false, "all areas are current this visit")
+    local write_count = #writes
+    equal(store:measure_one(0, areas, query, still_clock), false, "a finished visit does not measure again")
+    equal(#writes, write_count, "a finished visit does not write a guard")
+    equal(#queried, 2, "a finished visit does not query")
+    store:record_camps(0, { pos(1) })
+    store:record_camps(1, { pos(120) })
+    equal(store:needs_measuring(0), false, "duplicate and other-stage camps do not reopen the visit")
+
+    store:needs_measuring(14)
+    for _, expected in ipairs({ 3, 4, 2, 1 }) do
+        queried = {}
+        equal(store:measure_one(0, areas, query, still_clock), true, "a return from the lobby refreshes each area")
+        equal(table.concat(queried, ","), expected .. "," .. expected, "the new visit keeps the stored order")
+    end
+    equal(store:needs_measuring(0), false, "unchanged distances still count as stored in this visit")
+    store:reset()
+    equal(store:needs_measuring(0), true, "reset reopens a finished visit")
+end
+
+local function screen_measurements_during_visit()
+    local io = memory_io({})
+    local store = camp_store.new(io)
+    local areas = { pos(1), pos(2), pos(3) }
+    local queried = {}
+    local function query(_, area)
+        queried[#queried + 1] = area.x
+        return area.x
+    end
+    store:record_camps(0, { pos(0) })
+    store:record_camps(1, { pos(0) })
+    store:measure(0, areas, query, still_clock, 0)
+    equal(store:measure_one(0, areas, query, still_clock), true, "a screen measurement does not start a visit")
+    store:measure(1, areas, query, still_clock, 0)
+    store:measure(0, { [2] = areas[2] }, query, still_clock, 0)
+    equal(store:needs_measuring(0), true, "a screen measuring a subset leaves the other due area")
+    queried = {}
+    equal(store:measure_one(0, areas, query, still_clock), true, "ordinary play still has a due area")
+    equal(table.concat(queried, ","), "3", "screen measurements count on the active stage")
+    equal(store:needs_measuring(0), false, "screen and ordinary play together finish the visit")
+end
+
+local function ordinary_play_failed_attempts()
+    local io = memory_io({})
+    local store = camp_store.new(io)
+    local areas = { pos(1), pos(2), pos(3) }
+    local queried = {}
+    local function query(_, area)
+        queried[#queried + 1] = area.x
+        if area.x == 1 then return false end
+        if area.x == 2 then return nil end
+        return 3
+    end
+
+    store:record_camps(0, { pos(0) })
+    equal(store:measure_one(0, areas, query, still_clock), false, "all no-path queries store nothing")
+    equal(store:measure_one(0, areas, query, still_clock), false, "a failed query stores nothing")
+    equal(store:measure_one(0, areas, query, still_clock), true, "failed areas do not block later areas")
+    equal(table.concat(queried, ","), "1,2,3", "each area is attempted once")
+    equal(store:needs_measuring(0), false, "failed attempts count toward finishing the visit")
+    equal(store:measure(0, areas, function() return 8 end, still_clock, 0), true, "a screen can retry failed areas")
+    equal(store:status().current.measured, 3, "the screen stores all areas after a successful retry")
+
+    store:record_camps(0, { pos(60) })
+    equal(store:needs_measuring(0), true, "a new camp reopens a finished visit")
+    queried = {}
+    for _ = 1, 3 do store:measure_one(0, areas, query, still_clock) end
+    equal(table.concat(queried, ","), "1,1,2,2,3,3", "the new camp makes all areas due again")
+    equal(store:needs_measuring(0), false, "the visit stops again after retrying with the new camp")
+end
+
+ordinary_play_order()
+screen_measurements_during_visit()
+ordinary_play_failed_attempts()
+
+local function ordinary_play_crash_guard()
+    local files = {
+        [state_path] = { version = 1, measuring = true },
+        [stage_path(shipped_dir, 0)] = { stage = 0, camps = { shipped_camp(1, 0) }, areas = {} },
+    }
+    local io, writes = memory_io(files)
+    local store = camp_store.new(io)
+    local calls = 0
+    local function query()
+        calls = calls + 1
+        return 7
+    end
+    local areas = { pos(1) }
+
+    equal(store:needs_measuring(0), false, "the persisted guard disables ordinary play measurements")
+    equal(store:measure_one(0, areas, query, still_clock), false, "a guarded measurement stores nothing")
+    equal(calls, 0, "a guarded measurement never queries")
+    equal(#writes, 0, "a persisted guard is left on disk")
+    equal(store:status().current.stage, 0, "a guarded measurement still updates status")
+    store:reset()
+    equal(store:needs_measuring(0), true, "reset re-enables ordinary play measuring")
+end
+
+local function ordinary_play_loading()
+    local io, writes = memory_io({})
+    local store = camp_store.new(io)
+    local reads, calls = 0, 0
+    io.load = function() reads = reads + 1 end
+    io.list_stages = function()
+        reads = reads + 1
+        return {}
+    end
+    local function query()
+        calls = calls + 1
+        return 7
+    end
+    local areas = { pos(1) }
+
+    equal(store:needs_measuring(0), true, "a fresh visit needs measurement before collecting data")
+    equal(store:measure_one(0, areas, query, still_clock), false, "no camps yet")
+    equal(store:status().current.total, 1, "status counts areas seen while waiting for camps")
+    equal(store:needs_measuring(0), true, "waiting for camps keeps the visit open")
+    store:record_camps(0, { pos(0) })
+    equal(store:measure_one(0, {}, query, still_clock), false, "no areas yet")
+    equal(store:status().current.total, 0, "status counts an empty area list")
+    equal(store:needs_measuring(0), true, "waiting for areas keeps the visit open")
+    equal(reads, 0, "checking ordinary play readiness never reads files")
+    equal(#writes, 0, "checking readiness and waiting for data never write files")
+    equal(calls, 0, "waiting for data never queries")
+    equal(store:measure_one(0, areas, query, still_clock), true, "one camp is enough to measure")
+    equal(calls, 1, "a one-camp measurement queries once")
+    equal(store:needs_measuring(0), false, "the loaded visit is finished")
+    equal(store:measure_one(14, {}, query, still_clock), false, "the lobby has nothing to measure")
+    equal(store:needs_measuring(0), true, "measure_one observes a stage change even without areas")
+end
+
+local function ordinary_play_guard_and_storage()
+    local path = stage_path(collected_dir, 0)
+    local files = {}
+    local io, writes = memory_io(files)
+    local dump = io.dump
+    local reject_guard = true
+    io.dump = function(write_path, value)
+        if reject_guard and write_path == state_path and value.measuring then return false end
+        return dump(write_path, value)
+    end
+    local store = camp_store.new(io)
+    store:record_camps(0, { pos(0), pos(60) })
+    local areas = { pos(1), pos(2) }
+    local calls, guarded = 0, true
+    local function query(camp, area)
+        calls = calls + 1
+        guarded = guarded and files[state_path].measuring == true
+        if area.x == 1 then error("query raised") end
+        return camp.x == 0 and 8.5 or false
+    end
+
+    equal(store:measure_one(0, areas, query, still_clock), false, "a guard write failure blocks measurement")
+    equal(calls, 0, "an unwritten guard never permits queries")
+    reject_guard = false
+    equal(store:measure_one(0, areas, query, still_clock), false, "a query error stores no distances")
+    equal(calls, 2, "the area still runs once the guard can be written")
+    equal(files[state_path].measuring, false, "ordinary play clears the guard after a query raises")
+    equal(store:measure_one(0, areas, query, still_clock), true, "the next area stores a complete result")
+    equal(calls, 4, "the failed area is skipped and both camps in the next area are queried")
+    equal(guarded, true, "the guard is written before querying either area")
+    equal(files[state_path].measuring, false, "ordinary play clears the guard after a successful area")
+    local current = store:status().current
+    equal(current.stage, 0, "status follows the ordinary play measurement")
+    equal(current.camps, 2, "status counts both camps")
+    equal(current.measured, 1, "status counts only complete areas")
+    equal(current.total, 2, "status includes every passed area")
+    equal(files[path], nil, "ordinary play stages are only written by flush")
+    store:flush()
+    equal(writes[#writes], path, "flush writes the stage")
+    local distances = files[path].areas
+    equal(distances["1"], nil, "the raised query left no stored area")
+    equal(distances["2"][1], 9, "ordinary play rounds the returned distance")
+    equal(distances["2"][2], 58, "ordinary play stores the mod's straight-line fallback")
+end
+
+ordinary_play_crash_guard()
+ordinary_play_loading()
+ordinary_play_guard_and_storage()

@@ -239,12 +239,18 @@ end
 
 function Store:record_camps(stage, positions)
     local data = get_stage(self, stage)
+    local previous_count = #data.camps
     for _, pos in ipairs(positions) do
         if not nearest(data.camps, pos) then
             data.camps[#data.camps + 1] = { x = pos.x + 0.0, y = pos.y + 0.0, z = pos.z + 0.0 }
             if data.area_count > 0 then self.camp_count = self.camp_count + 1 end
             self.dirty[stage] = true
         end
+    end
+    local visit = self.visit
+    if visit and visit.stage == stage and #data.camps > previous_count then
+        visit.areas = {}
+        visit.remaining = nil
     end
 end
 
@@ -278,22 +284,49 @@ local function measure_area(camps, area, query)
     return complete and distances or nil, found_path
 end
 
-function Store:measure(stage, areas, query, clock, started_at)
+local function start_visit(store, stage)
+    if not store.visit or store.visit.stage ~= stage then
+        store.visit = { stage = stage, areas = {} }
+    end
+    return store.visit
+end
+
+local function finish_visit_area(visit, key)
+    if visit and not visit.areas[key] then
+        visit.areas[key] = true
+        visit.remaining = visit.remaining - 1
+    end
+end
+
+function Store:needs_measuring(stage)
+    local visit = start_visit(self, stage)
+    return not self.measuring_off and visit.remaining ~= 0
+end
+
+local function measure(self, stage, areas, query, clock, started_at, one)
     local data = get_stage(self, stage)
     local stage_key = tostring(math.tointeger(stage))
     local sequences = self.order[stage_key] or {}
     local pending = {}
-    local camp_count, measured = #data.camps, 0
+    local visit = self.visit and self.visit.stage == stage and self.visit
+    local camp_count, measured, total = #data.camps, 0, 0
     for number, pos in pairs(areas) do
+        total = total + 1
         local key = tostring(number)
         local distances = data.areas[key]
         local complete = distances ~= nil and #distances == camp_count
         if complete then measured = measured + 1 end
-        pending[#pending + 1] = {
-            key = key, number = number, pos = pos, complete = complete, sequence = sequences[key] or 0,
-        }
+        if visit and camp_count > 0 and visit.areas[key] == nil then
+            visit.areas[key] = false
+            visit.remaining = (visit.remaining or 0) + 1
+        end
+        if not one or not visit.areas[key] then
+            pending[#pending + 1] = {
+                key = key, number = number, pos = pos, complete = complete, sequence = sequences[key] or 0,
+            }
+        end
     end
-    self.current = { stage = stage, camps = camp_count, measured = measured, total = #pending }
+    self.current = { stage = stage, camps = camp_count, measured = measured, total = total }
     if camp_count == 0 or #pending == 0 or self.measuring_off then return false end
 
     table.sort(pending, area_precedes)
@@ -301,7 +334,7 @@ function Store:measure(stage, areas, query, clock, started_at)
 
     local results, found_path, queries = {}, false, 0
     for index, area in ipairs(pending) do
-        if index > 1 and (clock() - started_at >= TIME_BUDGET or queries + camp_count > QUERY_BUDGET) then
+        if index > 1 and (one or clock() - started_at >= TIME_BUDGET or queries + camp_count > QUERY_BUDGET) then
             break
         end
         local distances, area_found_path = measure_area(data.camps, area.pos, query)
@@ -329,11 +362,23 @@ function Store:measure(stage, areas, query, clock, started_at)
             if not area.complete then self.current.measured = self.current.measured + 1 end
             self.sequence = self.sequence + 1
             sequences[area.key] = self.sequence
+            finish_visit_area(visit, area.key)
         end
         if #results > 0 then self.order[stage_key] = sequences end
     end
+    local stored = found_path and #results > 0
+    if one and not stored then finish_visit_area(visit, pending[1].key) end
     self.state_pending = not write_state(self, false)
-    return found_path and #results > 0
+    return stored
+end
+
+function Store:measure(stage, areas, query, clock, started_at)
+    return measure(self, stage, areas, query, clock, started_at, false)
+end
+
+function Store:measure_one(stage, areas, query, clock)
+    start_visit(self, stage)
+    return measure(self, stage, areas, query, clock, nil, true)
 end
 
 function Store:status()
@@ -431,6 +476,7 @@ function Store:reset()
     self.camp_count = 0
     self.area_count = 0
     self.current = nil
+    self.visit = nil
     self.order = {}
     self.sequence = 0
     self.measuring_off = false

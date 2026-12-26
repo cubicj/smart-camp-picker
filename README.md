@@ -15,7 +15,9 @@ Automatically picks the closest camp when accepting a quest, using navmesh dista
 
 ## How It Works
 
-The game's navigation mesh measures real walking distances between every camp and every area. These distances are shipped with the mod — no runtime performance cost, just a table lookup.
+The mod uses shipped walking distances right away. It measures distances on the current map a little at a time during ordinary play and when you open a quest or fast travel screen. Measured distances replace the shipped values once they cover the camps the mod needs to compare. On a new map, the game keeps its default base camp selected until the mod has measured distances for that quest during a visit.
+
+The **Smart Camp Picker** menu shows measurement progress. **Reset collected data** clears those measurements so the mod can collect them again. The mod stores collected data in `<game folder>/reframework/data/SmartCampPicker/collected/`.
 
 ## Requirements
 
@@ -27,6 +29,7 @@ The game's navigation mesh measures real walking distances between every camp an
 2. Extract the mod archive into your Monster Hunter Wilds game directory
 3. File structure:
    - `<game folder>/reframework/autorun/smart_camp_picker.lua`
+   - `<game folder>/reframework/autorun/smart_camp_picker/`
    - `<game folder>/reframework/data/SmartCampPicker/navmesh_distances/stage_*.json`
 
 ## Usage

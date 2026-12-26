@@ -1,27 +1,14 @@
+local camp_store = require("smart_camp_picker.camp_store")
+local game = require("smart_camp_picker.game")
+
 local MOD_NAME = "Smart Camp Picker"
 local CONFIG_PATH = "SmartCampPicker/config.json"
 
 local config = { enabled = true }
 
-local function vec3_plain(pos)
-    if not pos then return nil end
-    local ok, x, y, z = pcall(function()
-        return pos.x, pos.y, pos.z
-    end)
-    if not ok then return nil end
-    return { x = x, y = y, z = z }
-end
-
-local function distance3(a, b)
-    local dx = a.x - b.x
-    local dy = a.y - b.y
-    local dz = a.z - b.z
-    return math.sqrt(dx * dx + dy * dy + dz * dz)
-end
-
 local function load_config()
     local ok, data = pcall(json.load_file, CONFIG_PATH)
-    if ok and data and type(data.enabled) == "boolean" then
+    if ok and type(data) == "table" and type(data.enabled) == "boolean" then
         config.enabled = data.enabled
     end
 end
@@ -54,52 +41,145 @@ local function safe_hook(method, pre, post)
     sdk.hook(method, wrapped_pre, wrapped_post)
 end
 
-local navmesh_data = {}
-local navmesh_meta = {}
-local loaded_stages = 0
-local loaded_camps = 0
-for stage = 0, 4 do
-    local data = json.load_file("SmartCampPicker/navmesh_distances/stage_" .. stage .. ".json")
-    if data and data.areas then
-        navmesh_data[stage] = {}
-        navmesh_meta[stage] = { camps = data.camps or {} }
-        for area_key, area_data in pairs(data.areas) do
-            navmesh_data[stage][area_key] = area_data.distances
+local function glob_data(dir, filename_pattern)
+    if not fs or not fs.glob then return nil end
+    local dir_pattern = dir:gsub("/", function() return [=[[/\\]]=] end)
+    local ok, paths = pcall(fs.glob, "^" .. dir_pattern .. [=[[/\\]]=] .. filename_pattern .. "$")
+    if ok and type(paths) == "table" then return paths end
+end
+
+local shipped_dir = "SmartCampPicker/navmesh_distances"
+local collected_dir = "SmartCampPicker/collected"
+local guard_path = collected_dir .. "/measuring.txt"
+local shipped_paths = glob_data(shipped_dir, [[stage_[0-9]+\.json]])
+local collected_paths = glob_data(collected_dir, [[stage_[0-9]+\.json]])
+
+local guard_file
+local function read_guard()
+    local file = io.open(guard_path, "rb")
+    if not file then return false end
+    local value = file:read(1)
+    file:close()
+    return value == "1"
+end
+
+local function write_guard(active)
+    guard_file = guard_file or io.open(guard_path, "r+b") or io.open(guard_path, "wb")
+    if not guard_file or not guard_file:seek("set", 0) then return false end
+    if not guard_file:write(active and "1" or "0") then return false end
+    if not guard_file:flush() then return false end
+    return true
+end
+
+local function stage_range(last)
+    local stages = {}
+    for stage = 0, last do stages[#stages + 1] = stage end
+    return stages
+end
+
+local function list_stages(dir)
+    local paths = collected_paths
+    if dir == shipped_dir then paths = shipped_paths end
+    if not paths then return stage_range(dir == shipped_dir and 4 or 31) end
+
+    local stages, seen = {}, {}
+    for _, path in ipairs(paths) do
+        local digits = path:gsub("\\", "/"):match("^" .. dir .. "/stage_(%d+)%.json$")
+        local stage = math.tointeger(tonumber(digits))
+        if stage and tostring(stage) == digits and not seen[stage] then
+            stages[#stages + 1] = stage
+            seen[stage] = true
         end
-        loaded_stages = loaded_stages + 1
-        loaded_camps = loaded_camps + #navmesh_meta[stage].camps
+    end
+    return stages
+end
+
+local function load_data(path)
+    local ok, value = pcall(json.load_file, path)
+    if ok then return value end
+end
+
+local store = camp_store.new({
+    load = load_data,
+    dump = function(path, value)
+        local ok, written = pcall(json.dump_file, path, value)
+        return ok and written == true
+    end,
+    list_stages = list_stages,
+    read_guard = read_guard,
+    write_guard = write_guard,
+})
+
+local collecting = false
+local function collect(action)
+    if collecting then return end
+    collecting = true
+    pcall(action)
+    collecting = false
+end
+
+local clock = os.clock
+local last_attempt = -math.huge
+
+local function defer_ordinary_play()
+    last_attempt = clock()
+end
+
+local function measure_current_stage(started_at, trigger)
+    if not game.query then return end
+
+    local stage, manager = game.current_stage()
+    if stage == nil then return end
+
+    local needs_measuring = store:needs_measuring(stage)
+    if trigger ~= "screen" and not needs_measuring then return end
+
+    local areas = game.area_positions(stage, manager)
+    if not areas then return end
+
+    if trigger == "screen" then
+        store:measure(stage, areas, game.query, clock, started_at)
+        return
+    end
+
+    if next(areas) then store:record_camps(stage, game.map_camps(stage)) end
+    if trigger == "quest" then
+        store:measure_due(stage, areas, game.query, clock, started_at)
+    else
+        store:measure_one(stage, areas, game.query, clock)
     end
 end
 
-local function lookup_distance(target_stage, target_area, camp_id)
-    local stage_data = navmesh_data[target_stage]
-    if not stage_data then return nil end
-    local area_distances = stage_data[tostring(target_area)]
-    if not area_distances then return nil end
-    return area_distances[tostring(camp_id)]
+local function collect_screen(record)
+    collect(function()
+        local started_at = clock()
+        last_attempt = started_at
+        pcall(record)
+        pcall(measure_current_stage, started_at, "screen")
+        store:flush()
+    end)
 end
 
-local function find_camp_id_by_pos(stage, pos)
-    local meta = navmesh_meta[stage]
-    if not meta or not pos then return nil end
+local function collect_playing(trigger, interval)
+    if not config.enabled or not game.query or collecting then return end
+    local started_at = clock()
+    if started_at - last_attempt < interval then return end
+    last_attempt = started_at
+    collect(function()
+        pcall(measure_current_stage, started_at, trigger)
+        store:flush()
+    end)
+end
 
-    local best_id = nil
-    local best_dist = math.huge
-    for _, camp in ipairs(meta.camps) do
-        local camp_pos = camp.pos
-        if camp_pos then
-            local d = distance3(pos, { x = camp_pos[1], y = camp_pos[2], z = camp_pos[3] })
-            if d < best_dist then
-                best_id = camp.campID
-                best_dist = d
+local function register_menu(draw)
+    pcall(re.on_draw_ui, function()
+        pcall(function()
+            if imgui.tree_node(MOD_NAME) then
+                pcall(draw)
+                imgui.tree_pop()
             end
-        end
-    end
-
-    if best_id ~= nil and best_dist <= 50 then
-        return best_id
-    end
-    return nil
+        end)
+    end)
 end
 
 load_config()
@@ -145,49 +225,14 @@ local ok, err = pcall(function()
         local stage, target_areas = get_target_info(hook_storage.quest_accept_ui)
         if not stage or not target_areas then return nil end
 
-        local sp_list = hook_storage.quest_accept_ui:get_CurrentStartPointList()
-        if not sp_list or sp_list._size < 2 then return nil end
-
-        local best_idx = nil
-        local best_dist = math.huge
-
-        for idx = 0, sp_list._size - 1 do
-            local sp = sp_list._items[idx]
-            if not sp then goto continue end
-
-            local ok_c, camp_id = pcall(function() return sp.CampID end)
-            if not ok_c then goto continue end
-
-            local beacon_vec = nil
-            pcall(function()
-                local beacon = sp:get_BeaconGimmick()
-                if beacon then
-                    beacon_vec = vec3_plain(beacon:call("getPos"))
-                end
-            end)
-
-            local matched_camp_id = find_camp_id_by_pos(stage, beacon_vec)
-            local effective_camp_id = matched_camp_id or camp_id
-            local min_dist = nil
-            for _, area in ipairs(target_areas) do
-                local d = lookup_distance(stage, area, effective_camp_id)
-                if d and (not min_dist or d < min_dist) then
-                    min_dist = d
-                end
-            end
-
-            if min_dist and min_dist < best_dist then
-                best_dist = min_dist
-                best_idx = idx
-            end
-
-            ::continue::
-        end
-
-        return best_idx
+        local candidates = game.quest_candidates(hook_storage.quest_accept_ui)
+        if not candidates then return nil end
+        return store:select(stage, target_areas, candidates)
     end
 
     local function calculate_target()
+        hook_storage.target_camp_index = nil
+        hook_storage.need_apply = false
         local target_index = find_nearest_camp_index()
         if target_index ~= nil then
             hook_storage.target_camp_index = target_index
@@ -195,30 +240,51 @@ local ok, err = pcall(function()
         end
     end
 
+    local function record_quest_camps()
+        local gui = hook_storage.quest_accept_ui
+        local stage = gui:get_QuestOrderParam().QuestViewData:get_Stage()
+        if not game.valid_stage(stage) then return end
+
+        local candidates = game.quest_candidates(gui)
+        if not candidates then return end
+
+        local positions = {}
+        for _, candidate in ipairs(candidates) do
+            if candidate.pos then positions[#positions + 1] = candidate.pos end
+        end
+        if #positions > 0 then store:record_camps(stage, positions) end
+    end
+
     safe_hook(initStartPointList, nil, function(retval)
-        if not config.enabled then return retval end
+        if not config.enabled then
+            hook_storage.need_apply = false
+            return retval
+        end
         calculate_target()
         return retval
     end)
 
     safe_hook(initStartPoint, function(args)
+        if config.enabled then defer_ordinary_play() end
         reset_hook_storage()
         hook_storage.quest_accept_ui = sdk.to_managed_object(args[2])
         return sdk.PreHookResult.CALL_ORIGINAL
     end, function(retval)
         if not config.enabled or not hook_storage.quest_accept_ui then return retval end
 
+        collect_screen(record_quest_camps)
         calculate_target()
 
         return retval
     end)
 
     safe_hook(onVisibleUpdate, function(args)
-        if hook_storage.need_apply then
+        if config.enabled and hook_storage.need_apply then
             hook_storage.accept_list = sdk.to_managed_object(args[2])
         end
         return sdk.PreHookResult.CALL_ORIGINAL
     end, function(retval)
+        if not config.enabled then hook_storage.need_apply = false end
         if not hook_storage.need_apply or not hook_storage.quest_accept_ui then return retval end
 
         local current = nil
@@ -254,29 +320,82 @@ local ok, err = pcall(function()
 end)
 
 if not ok then
-    re.on_draw_ui(function()
-        if imgui.tree_node(MOD_NAME) then
-            imgui.text_colored("Init failed: " .. tostring(err), 0xFF4040FF)
-            imgui.tree_pop()
-        end
+    register_menu(function()
+        imgui.text_colored("Init failed: " .. tostring(err), 0xFF4040FF)
     end)
     return
 end
 
-re.on_draw_ui(function()
-    if imgui.tree_node(MOD_NAME) then
-        local chk, val = imgui.checkbox("Enabled", config.enabled)
-        if chk then
-            config.enabled = val
-            save_config()
+pcall(function()
+    local initFastTravelList = find_method("app.cGUI060101CommonList", "initFastTravelList()")
+    local fast_travel_ui
+    safe_hook(initFastTravelList, function(args)
+        if config.enabled then defer_ordinary_play() end
+        fast_travel_ui = nil
+        if config.enabled then fast_travel_ui = sdk.to_managed_object(args[2]) end
+        return sdk.PreHookResult.CALL_ORIGINAL
+    end, function(retval)
+        local gui = fast_travel_ui
+        fast_travel_ui = nil
+        if config.enabled and gui then
+            collect_screen(function()
+                for stage, positions in pairs(game.fast_travel_camps(gui)) do
+                    store:record_camps(stage, positions)
+                end
+            end)
         end
-        if loaded_stages == 5 then
-            imgui.text(string.format("Data: %d/5 stages, %d camps", loaded_stages, loaded_camps))
-        else
-            imgui.text_colored(string.format("Data: %d/5 stages loaded", loaded_stages), 0xFF4040FF)
-        end
-        imgui.tree_pop()
-    end
+        return retval
+    end)
 end)
 
-re.on_config_save(save_config)
+pcall(function()
+    local queryWayPoint = find_method("app.CharacterUtil", "queryWayPoint")
+    safe_hook(queryWayPoint, function()
+        collect_playing("path", 5)
+        return sdk.PreHookResult.CALL_ORIGINAL
+    end, nil)
+end)
+
+pcall(function()
+    local evQuestFlowChanged = find_method("app.MissionManager", "evQuestFlowChanged")
+    safe_hook(evQuestFlowChanged, function()
+        collect_playing("quest", 1)
+        return sdk.PreHookResult.CALL_ORIGINAL
+    end, nil)
+end)
+
+register_menu(function()
+    local chk, val = imgui.checkbox("Enabled", config.enabled)
+    if chk then
+        config.enabled = val
+        save_config()
+    end
+    if store.shipped_stages == 5 then
+        imgui.text(string.format("Data: %d/5 stages, %d camps", store.shipped_stages, store.shipped_camps))
+    else
+        imgui.text_colored(string.format("Data: %d/5 stages loaded", store.shipped_stages), 0xFF4040FF)
+    end
+
+    local status = store:status()
+    imgui.text(string.format("Measured: %d maps, %d camps, %d areas", status.maps, status.camps, status.areas))
+    local current = status.current
+    if not current then
+        imgui.text("Current map: not measured yet")
+    elseif current.camps == 0 or current.total == 0 then
+        imgui.text("Current map: nothing to measure here")
+    else
+        imgui.text(string.format("Current map: %d/%d areas measured", current.measured, current.total))
+    end
+    if status.measuring_off then
+        imgui.text("Measuring is off: the game closed during a measurement. Reset to turn it back on.")
+    end
+    if status.guard_failed then
+        imgui.text("Measuring is off: the collected data folder could not be written.")
+    end
+    if game.measuring_off() then
+        imgui.text("Measuring is off: a game function was not found.")
+    end
+    if imgui.button("Reset collected data") then store:reset() end
+end)
+
+pcall(re.on_config_save, save_config)

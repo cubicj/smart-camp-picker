@@ -60,10 +60,12 @@ local function known_camps()
     local store = camp_store.new(io)
     equal(store.shipped_stages, 1, "loaded shipped stages")
     equal(store.shipped_camps, 1, "loaded shipped camps")
-    store:record_camps(0, { pos(1), pos(50) })
+    store:record_camps(0, { pos(1) })
+    store:record_camps(0, { pos(50) })
     store:flush()
     equal(#writes, 0, "known beacons do not create a collected file")
-    store:record_camps(0, { pos(51), pos(52) })
+    store:record_camps(0, { pos(51) })
+    store:record_camps(0, { pos(52) })
     equal(#writes, 0, "recording only changes memory")
     store:flush()
     equal(#files[path].camps, 2, "the new beacon is recorded once alongside shipped camps")
@@ -92,8 +94,36 @@ local function close_shipped_camps()
     equal(files[path].areas["1"][1], 42, "existing distance keeps its camp")
 end
 
+local function close_new_camps()
+    local path = stage_path(collected_dir, 12)
+    local files = {}
+    local io, writes = memory_io(files)
+    local store = camp_store.new(io)
+    local beacons = { pos(952, -142, -180), pos(918, -112, -201) }
+    store:record_camps(12, beacons)
+    store:record_camps(12, { beacons[2], beacons[1] })
+    store:flush()
+    equal(#files[path].camps, 2, "close beacons in one list stay separate camps")
+    store:record_camps(12, { pos(953, -142, -180) })
+    store:flush()
+    equal(#writes, 1, "a later beacon near a known camp adds nothing")
+end
+
+local function shipped_without_metadata()
+    local io = memory_io({
+        [stage_path(shipped_dir, 0)] = {
+            stage = 0,
+            camps = { { campID = 1, pos = { 0, 0, 0 } } },
+            areas = { ["1"] = { distances = { ["1"] = 10 } } },
+        },
+    })
+    equal(camp_store.new(io):select(0, { 1 }, { { index = 3, pos = pos(0) } }), 3, "unused shipped fields are optional")
+end
+
 known_camps()
 close_shipped_camps()
+close_new_camps()
+shipped_without_metadata()
 
 local function still_clock()
     return 0

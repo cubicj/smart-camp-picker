@@ -54,12 +54,19 @@ local state_path = collected_dir .. "/state.json"
 local shipped_paths = glob_data(shipped_dir, [[stage_[0-9]+\.json]])
 local collected_paths = glob_data(collected_dir, [[(stage_[0-9]+|state)\.json]])
 
+local function stage_range(last)
+    local stages = {}
+    for stage = 0, last do stages[#stages + 1] = stage end
+    return stages
+end
+
 local function list_stages(dir)
-    if dir == shipped_dir and not shipped_paths then return { 0, 1, 2, 3, 4 } end
-    local paths = dir == shipped_dir and shipped_paths or collected_paths
+    local paths = collected_paths
+    if dir == shipped_dir then paths = shipped_paths end
+    if not paths then return stage_range(dir == shipped_dir and 4 or 31) end
 
     local stages, seen = {}, {}
-    for _, path in ipairs(paths or {}) do
+    for _, path in ipairs(paths) do
         local digits = path:gsub("\\", "/"):match("^" .. dir .. "/stage_(%d+)%.json$")
         local stage = math.tointeger(tonumber(digits))
         if stage and tostring(stage) == digits and not seen[stage] then
@@ -103,6 +110,12 @@ local function collect(action)
 end
 
 local clock = os.clock
+local last_attempt = -math.huge
+
+local function defer_ordinary_play()
+    last_attempt = clock()
+end
+
 local function measure_current_stage(started_at, ordinary_play)
     if not game.query then return end
 
@@ -116,14 +129,12 @@ local function measure_current_stage(started_at, ordinary_play)
     if not areas then return end
 
     if ordinary_play then
-        if not next(areas) then
-            store:measure_one(stage, areas, game.query, clock)
-            return
+        if next(areas) then
+            local camps, base_camp = game.built_camps(stage)
+            store:record_camps(stage, camps)
+            store:record_camps(stage, { base_camp })
         end
-        local camps = game.built_camps(stage)
-        if #camps > 0 then store:record_camps(stage, camps) end
         store:measure_one(stage, areas, game.query, clock)
-        store:flush()
     else
         store:measure(stage, areas, game.query, clock, started_at)
     end
@@ -142,7 +153,7 @@ local function register_menu(draw)
     pcall(re.on_draw_ui, function()
         pcall(function()
             if imgui.tree_node(MOD_NAME) then
-                draw()
+                pcall(draw)
                 imgui.tree_pop()
             end
         end)
@@ -210,7 +221,7 @@ local ok, err = pcall(function()
     local function record_quest_camps()
         local gui = hook_storage.quest_accept_ui
         local stage = gui:get_QuestOrderParam().QuestViewData:get_Stage()
-        if type(stage) ~= "number" or not math.tointeger(stage) then return end
+        if not game.valid_stage(stage) then return end
 
         local candidates = game.quest_candidates(gui)
         if not candidates then return end
@@ -223,12 +234,16 @@ local ok, err = pcall(function()
     end
 
     safe_hook(initStartPointList, nil, function(retval)
-        if not config.enabled then return retval end
+        if not config.enabled then
+            hook_storage.need_apply = false
+            return retval
+        end
         calculate_target()
         return retval
     end)
 
     safe_hook(initStartPoint, function(args)
+        defer_ordinary_play()
         reset_hook_storage()
         hook_storage.quest_accept_ui = sdk.to_managed_object(args[2])
         return sdk.PreHookResult.CALL_ORIGINAL
@@ -247,7 +262,8 @@ local ok, err = pcall(function()
         end
         return sdk.PreHookResult.CALL_ORIGINAL
     end, function(retval)
-        if not config.enabled or not hook_storage.need_apply or not hook_storage.quest_accept_ui then return retval end
+        if not config.enabled then hook_storage.need_apply = false end
+        if not hook_storage.need_apply or not hook_storage.quest_accept_ui then return retval end
 
         local current = nil
         pcall(function()
@@ -292,6 +308,7 @@ pcall(function()
     local initFastTravelList = find_method("app.cGUI060101CommonList", "initFastTravelList()")
     local fast_travel_ui
     safe_hook(initFastTravelList, function(args)
+        defer_ordinary_play()
         fast_travel_ui = nil
         if config.enabled then fast_travel_ui = sdk.to_managed_object(args[2]) end
         return sdk.PreHookResult.CALL_ORIGINAL
@@ -311,13 +328,15 @@ end)
 
 pcall(function()
     local queryWayPoint = find_method("app.CharacterUtil", "queryWayPoint")
-    local last_attempt = -math.huge
     safe_hook(queryWayPoint, function()
         if config.enabled and game.query and not collecting then
             local now = clock()
             if now - last_attempt >= 5 then
                 last_attempt = now
-                collect(function() measure_current_stage(now, true) end)
+                collect(function()
+                    pcall(measure_current_stage, now, true)
+                    store:flush()
+                end)
             end
         end
         return sdk.PreHookResult.CALL_ORIGINAL

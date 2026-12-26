@@ -119,7 +119,7 @@ local function read_shipped(data, stage)
     local camps, ids = {}, {}
     for index, camp in ipairs(data.camps) do
         if type(camp) ~= "table" or not valid_position(camp.pos)
-            or not finite(camp.campID) or not math.tointeger(camp.campID) or type(camp.source) ~= "string" then
+            or not finite(camp.campID) or not math.tointeger(camp.campID) then
             return nil
         end
         local id = tostring(math.tointeger(camp.campID))
@@ -129,8 +129,7 @@ local function read_shipped(data, stage)
     end
     local areas = {}
     for key, area in pairs(data.areas) do
-        if not integer_key(key) or type(area) ~= "table" or not valid_position(area.center)
-            or type(area.distances) ~= "table" then
+        if not integer_key(key) or type(area) ~= "table" or type(area.distances) ~= "table" then
             return nil
         end
         local distances = {}
@@ -237,11 +236,20 @@ local function get_stage(store, stage)
     return data
 end
 
+local function has_closer(camp, pos, positions)
+    local distance = squared_distance(camp, pos)
+    for _, other in ipairs(positions) do
+        if squared_distance(camp, other) < distance then return true end
+    end
+    return false
+end
+
 function Store:record_camps(stage, positions)
     local data = get_stage(self, stage)
     local previous_count = #data.camps
     for _, pos in ipairs(positions) do
-        if not nearest(data.camps, pos) then
+        local match = nearest(data.camps, pos)
+        if not match or has_closer(data.camps[match], pos, positions) then
             data.camps[#data.camps + 1] = { x = pos.x + 0.0, y = pos.y + 0.0, z = pos.z + 0.0 }
             if data.area_count > 0 then self.camp_count = self.camp_count + 1 end
             self.dirty[stage] = true

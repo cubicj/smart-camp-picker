@@ -4,6 +4,10 @@ local function finite(value)
     return type(value) == "number" and value > -math.huge and value < math.huge
 end
 
+function game.valid_stage(stage)
+    return type(stage) == "number" and stage >= 0 and math.tointeger(stage) ~= nil
+end
+
 local function plain_position(pos)
     if not pos then return nil end
     local ok, x, y, z = pcall(function() return pos.x, pos.y, pos.z end)
@@ -67,7 +71,7 @@ function game.current_stage()
         if field then return field, field:call("get_CurrentStage") end
     end)
     stage_unavailable = not ok
-    if ok and type(stage) == "number" and stage >= 0 and math.tointeger(stage) then return stage, manager end
+    if ok and game.valid_stage(stage) then return stage, manager end
 end
 
 function game.area_positions(stage, manager)
@@ -125,7 +129,7 @@ function game.fast_travel_camps(gui)
             local beacon = entry.BeaconGimmick
             return beacon:call("getExistStage"), plain_position(beacon:call("getPos"))
         end)
-        if ok and type(stage) == "number" and math.tointeger(stage) and pos then
+        if ok and game.valid_stage(stage) and pos then
             local camps = by_stage[stage] or {}
             camps[#camps + 1] = pos
             by_stage[stage] = camps
@@ -159,9 +163,7 @@ function game.built_camps(stage)
             if read_item and pos then camps[#camps + 1] = pos end
         end
     end
-    local base = base_camp_position(gimmick_manager)
-    if base then camps[#camps + 1] = base end
-    return camps
+    return camps, base_camp_position(gimmick_manager)
 end
 
 return game

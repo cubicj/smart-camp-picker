@@ -125,20 +125,19 @@ local function defer_ordinary_play()
     last_attempt = clock()
 end
 
-local function measure_current_stage(started_at, trigger)
+local function measure_current_stage(trigger, started_at)
     if not game.query then return end
 
     local stage, manager = game.current_stage()
     if stage == nil then return end
 
-    local needs_measuring = store:needs_measuring(stage)
-    if trigger ~= "screen" and not needs_measuring then return end
+    if trigger ~= "screen" and not store:needs_measuring(stage) then return end
 
     local areas = game.area_positions(stage, manager)
     if not areas then return end
 
     if trigger == "screen" then
-        store:measure(stage, areas, game.query, clock, started_at)
+        store:measure(stage, areas, game.query, game.map_camps)
         return
     end
 
@@ -146,16 +145,15 @@ local function measure_current_stage(started_at, trigger)
     if trigger == "quest" then
         store:measure_due(stage, areas, game.query, clock, started_at)
     else
-        store:measure_one(stage, areas, game.query, clock)
+        store:measure_one(stage, areas, game.query)
     end
 end
 
 local function collect_screen(record)
     collect(function()
-        local started_at = clock()
-        last_attempt = started_at
+        last_attempt = clock()
         pcall(record)
-        pcall(measure_current_stage, started_at, "screen")
+        pcall(measure_current_stage, "screen")
         store:flush()
     end)
 end
@@ -166,7 +164,7 @@ local function collect_playing(trigger, interval)
     if started_at - last_attempt < interval then return end
     last_attempt = started_at
     collect(function()
-        pcall(measure_current_stage, started_at, trigger)
+        pcall(measure_current_stage, trigger, started_at)
         store:flush()
     end)
 end

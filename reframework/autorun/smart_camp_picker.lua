@@ -142,10 +142,7 @@ local function measure_current_stage(started_at, trigger)
         return
     end
 
-    if next(areas) then
-        store:record_camps(stage, game.built_camps(stage))
-        store:record_camps(stage, game.map_camps(stage))
-    end
+    if next(areas) then store:record_camps(stage, game.map_camps(stage)) end
     if trigger == "quest" then
         store:measure_due(stage, areas, game.query, clock, started_at)
     else

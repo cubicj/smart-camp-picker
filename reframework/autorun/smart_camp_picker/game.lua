@@ -153,25 +153,4 @@ function game.map_camps(stage)
     return camps
 end
 
-function game.built_camps(stage)
-    local camps = {}
-    local ok, gimmick_manager = pcall(sdk.get_managed_singleton, "app.GimmickManager")
-    if not ok or not gimmick_manager then return camps end
-
-    local read, list, count = pcall(function()
-        local camp_manager = gimmick_manager:call("get_CampManager")
-        local entries = camp_manager:call("getQuestStartPointInfoList(app.FieldDef.STAGE)", stage)
-        if entries then return entries, entries:call("get_Count") end
-    end)
-    if read and type(count) == "number" then
-        for index = 0, count - 1 do
-            local read_item, pos = pcall(function()
-                return plain_position(list:call("get_Item", index):call("get_Position"))
-            end)
-            if read_item and pos then camps[#camps + 1] = pos end
-        end
-    end
-    return camps
-end
-
 return game

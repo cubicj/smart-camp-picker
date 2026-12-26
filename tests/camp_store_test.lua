@@ -226,7 +226,7 @@ local function query_budget()
     local io = memory_io({})
     local store = camp_store.new(io)
     local camps = {}
-    for index = 1, 50 do camps[index] = pos(index * 60) end
+    for index = 1, 30 do camps[index] = pos(index * 60) end
     store:record_camps(12, camps)
     local calls = 0
     local areas = { pos(1), pos(2), pos(3) }
@@ -234,7 +234,7 @@ local function query_budget()
         calls = calls + 1
         return 7
     end, still_clock, 0)
-    equal(calls, 100, "query budget stops before another complete area")
+    equal(calls, 60, "query budget stops before another complete area")
     equal(store:status().current.measured, 2, "budget stores two complete areas")
 end
 
@@ -745,7 +745,7 @@ local function due_batches()
     local io = memory_io({})
     local store = camp_store.new(io)
     local camps = {}
-    for index = 1, 30 do camps[index] = pos(index * 60) end
+    for index = 1, 20 do camps[index] = pos(index * 60) end
     store:record_camps(0, camps)
     local areas = { pos(1), pos(2), pos(3), pos(4), pos(5) }
     local queried = {}

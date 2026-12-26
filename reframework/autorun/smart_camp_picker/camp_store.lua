@@ -6,7 +6,7 @@ local SHIPPED_DIR = "SmartCampPicker/navmesh_distances"
 local COLLECTED_DIR = "SmartCampPicker/collected"
 local CAMP_RADIUS_SQUARED = 50 * 50
 local TIME_BUDGET = 0.002
-local QUERY_BUDGET = 100
+local QUERY_BUDGET = 60
 
 local function stage_path(dir, stage)
     return string.format("%s/stage_%d.json", dir, stage)

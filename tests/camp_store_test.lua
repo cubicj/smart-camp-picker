@@ -778,3 +778,30 @@ local function due_batches()
 end
 
 due_batches()
+
+local function failed_guard_set()
+    local files = {}
+    local io, _, guard_writes = memory_io(files)
+    local write_guard = io.write_guard
+    local reject = true
+    io.write_guard = function(active)
+        if active and reject then
+            files.measuring = true
+            return false
+        end
+        return write_guard(active)
+    end
+    local store = camp_store.new(io)
+    store:record_camps(12, { pos(0) })
+    local function query() return 5 end
+    equal(store:status().guard_failed, false, "no guard failure before a measurement")
+    equal(store:measure(12, { pos(1) }, query, still_clock, 0), false, "a failed guard set blocks measuring")
+    equal(store:status().guard_failed, true, "status reports the failed guard set")
+    store:flush()
+    equal(files.measuring, false, "a guard that may have reached the disk is cleared without a query")
+    reject = false
+    equal(store:measure(12, { pos(1) }, query, still_clock, 0), true, "measuring resumes once the guard can be set")
+    equal(store:status().guard_failed, false, "status follows the recovered guard")
+end
+
+failed_guard_set()

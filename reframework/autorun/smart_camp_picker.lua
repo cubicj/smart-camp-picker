@@ -54,29 +54,17 @@ local guard_path = collected_dir .. "/measuring.txt"
 local shipped_paths = glob_data(shipped_dir, [[stage_[0-9]+\.json]])
 local collected_paths = glob_data(collected_dir, [[stage_[0-9]+\.json]])
 
-local guard_read = false
 local guard_file
 local function read_guard()
     local file = io.open(guard_path, "rb")
     if not file then return false end
-    local value, read_error = file:read(1)
+    local value = file:read(1)
     file:close()
-    guard_read = not read_error
     return value == "1"
 end
 
 local function write_guard(active)
-    if not guard_read then
-        local file = io.open(guard_path, "a+b")
-        if not file then return false end
-        local start = file:seek("set", 0)
-        local value, read_error
-        if start then value, read_error = file:read(1) end
-        file:close()
-        if not start or read_error or (active and value == "1") then return false end
-        guard_read = true
-    end
-    if not guard_file then guard_file = io.open(guard_path, "r+b") end
+    guard_file = guard_file or io.open(guard_path, "r+b") or io.open(guard_path, "wb")
     if not guard_file or not guard_file:seek("set", 0) then return false end
     if not guard_file:write(active and "1" or "0") then return false end
     if not guard_file:flush() then return false end
@@ -403,6 +391,9 @@ register_menu(function()
     end
     if status.measuring_off then
         imgui.text("Measuring is off: the game closed during a measurement. Reset to turn it back on.")
+    end
+    if status.guard_failed then
+        imgui.text("Measuring is off: the collected data folder could not be written.")
     end
     if game.measuring_off() then
         imgui.text("Measuring is off: a game function was not found.")

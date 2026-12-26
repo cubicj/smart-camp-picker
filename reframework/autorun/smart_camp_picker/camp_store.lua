@@ -184,6 +184,7 @@ function camp_store.new(io)
         camp_count = 0,
         area_count = 0,
         measuring_off = guard_ok and guard_active == true,
+        guard_failed = false,
     }, Store)
     for _, stage in ipairs(io.list_stages(SHIPPED_DIR)) do
         local shipped = read_shipped(load(io, stage_path(SHIPPED_DIR, stage)), stage)
@@ -321,7 +322,11 @@ local function measure(self, stage, areas, query, clock, started_at, due_only)
     if camp_count == 0 or #pending == 0 or self.measuring_off then return false end
 
     table.sort(pending, area_precedes)
-    if not write_guard(self, true) then return false end
+    self.guard_failed = not write_guard(self, true)
+    if self.guard_failed then
+        self.guard_clear_pending = true
+        return false
+    end
 
     local results, found_path, queries, attempted = {}, false, 0, 0
     for index, area in ipairs(pending) do
@@ -384,6 +389,7 @@ function Store:status()
         camps = self.camp_count,
         areas = self.area_count,
         measuring_off = self.measuring_off,
+        guard_failed = self.guard_failed,
         current = self.current and copy_map(self.current),
     }
 end

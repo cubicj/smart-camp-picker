@@ -131,16 +131,18 @@ local function measure_current_stage(trigger, started_at)
     local stage, manager = game.current_stage()
     if stage == nil then return end
 
-    local needs_measuring = store:needs_measuring(stage)
-    if not needs_measuring and (trigger ~= "screen" or not store:status().measuring_off) then return end
+    if trigger ~= "screen" and not store:needs_measuring(stage) then return end
 
     local areas = game.area_positions(stage, manager)
     if not areas then return end
 
-    if needs_measuring and next(areas) then store:record_camps(stage, game.map_camps(stage)) end
     if trigger == "screen" then
-        store:measure(stage, areas, game.query)
-    elseif trigger == "quest" then
+        store:measure(stage, areas, game.query, game.map_camps)
+        return
+    end
+
+    if next(areas) then store:record_camps(stage, game.map_camps(stage)) end
+    if trigger == "quest" then
         store:measure_due(stage, areas, game.query, clock, started_at)
     else
         store:measure_one(stage, areas, game.query)

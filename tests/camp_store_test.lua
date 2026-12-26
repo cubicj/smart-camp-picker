@@ -588,22 +588,57 @@ local function screen_measurements_during_visit()
     local areas = { pos(1), pos(2), pos(3) }
     local queried = {}
     local function query(_, area)
-        queried[#queried + 1] = area.x
+        queried[area.x] = (queried[area.x] or 0) + 1
         return area.x
     end
     store:record_camps(0, { pos(0) })
     equal(store:measure_one(0, areas, query), true, "ordinary play starts the visit")
     queried = {}
     equal(store:measure(0, areas, query), true, "the first opening stores the remaining areas")
-    equal(table.concat(queried, ","), "2,3", "the opening skips work already done this visit")
+    equal(queried[1], nil, "the opening skips the stored area")
+    equal(queried[2], 1, "the opening queries the second area once")
+    equal(queried[3], 1, "the opening queries the third area once")
     equal(store:needs_measuring(0), false, "the opening finishes the visit")
+    queried = {}
     equal(store:measure(0, areas, query), false, "a repeat opening stores nothing")
-    equal(#queried, 2, "a repeat opening queries nothing")
+    equal(next(queried), nil, "a repeat opening queries nothing")
     store:reset()
     store:record_camps(0, { pos(0) })
     queried = {}
     equal(store:measure(0, areas, query), true, "a screen starts a fresh visit after reset")
-    equal(table.concat(queried, ","), "1,2,3", "reset makes all areas due again")
+    for index = 1, #areas do
+        equal(queried[index], 1, "reset makes each area due again")
+    end
+end
+
+local function screen_retries_incomplete_results()
+    local path = stage_path(collected_dir, 0)
+    local files = {
+        [path] = { version = 1, camps = { { 0, 0, 0 }, { 60, 0, 0 } }, areas = { ["2"] = { 11, 12 } } },
+    }
+    local io = memory_io(files)
+    local store = camp_store.new(io)
+    local areas = { pos(1), pos(2) }
+    equal(store:measure(0, areas, function(camp, area)
+        if area.x == 2 and camp.x == 60 then return nil end
+        return 7
+    end), true, "a complete result is stored alongside a partial failure")
+    store:flush()
+    equal(files[path].areas["1"][2], 7, "the first area has a complete result")
+    equal(files[path].areas["2"][2], 12, "a partial failure leaves the older result in place")
+
+    local queried, unexpected = {}, 0
+    equal(store:measure(0, areas, function(camp, area)
+        if area.x ~= 2 then unexpected = unexpected + 1 end
+        queried[camp.x] = (queried[camp.x] or 0) + 1
+        return 9
+    end), true, "the next opening stores the previously incomplete area")
+    equal(unexpected, 0, "the retry skips the area already stored this visit")
+    equal(queried[0], 1, "the retry queries the first camp once")
+    equal(queried[60], 1, "the retry queries the second camp once")
+    store:flush()
+    equal(files[path].areas["2"][1], 9, "the retry replaces the older result")
+    equal(files[path].areas["2"][2], 9, "the retry stores both camp distances")
 end
 
 local function ordinary_play_failed_attempts()
@@ -624,8 +659,16 @@ local function ordinary_play_failed_attempts()
     equal(store:measure_one(0, areas, query), true, "failed areas do not block later areas")
     equal(table.concat(queried, ","), "1,2,3", "each area is attempted once")
     equal(store:needs_measuring(0), false, "failed attempts count toward finishing the visit")
-    equal(store:measure(0, areas, query), false, "a screen skips failed areas already attempted in ordinary play")
-    equal(#queried, 3, "a completed visit makes no screen queries")
+    local retried = {}
+    equal(store:measure(0, areas, function(_, area)
+        retried[area.x] = (retried[area.x] or 0) + 1
+        return 8
+    end), true, "a screen can retry failed areas")
+    equal(retried[1], 1, "the screen retries the no-path area once")
+    equal(retried[2], 1, "the screen retries the failed area once")
+    equal(retried[3], nil, "the screen skips the area stored in ordinary play")
+    equal(store:status().current.measured, 3, "the screen stores all areas after a successful retry")
+    equal(store:needs_measuring(0), false, "screen retries do not reopen the ordinary play visit")
 
     store:record_camps(0, { pos(60) })
     equal(store:needs_measuring(0), true, "a new camp reopens a finished visit")
@@ -637,6 +680,7 @@ end
 
 ordinary_play_order()
 screen_measurements_during_visit()
+screen_retries_incomplete_results()
 ordinary_play_failed_attempts()
 
 local function ordinary_play_crash_guard()

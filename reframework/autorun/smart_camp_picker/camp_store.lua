@@ -285,11 +285,11 @@ local function start_visit(store, stage)
     return store.visit
 end
 
-local function finish_visit_area(visit, key)
-    if not visit.areas[key] then
-        visit.areas[key] = true
+local function finish_visit_area(visit, key, state)
+    if visit.areas[key] == "pending" then
         visit.remaining = visit.remaining - 1
     end
+    visit.areas[key] = state
 end
 
 function Store:needs_measuring(stage)
@@ -308,11 +308,13 @@ local function measure(self, stage, areas, query, mode, clock, started_at)
         local distances = data.areas[key]
         local complete = distances ~= nil and #distances == camp_count
         if complete then measured = measured + 1 end
-        if camp_count > 0 and visit.areas[key] == nil then
-            visit.areas[key] = false
+        local state = visit.areas[key]
+        if camp_count > 0 and state == nil then
+            state = "pending"
+            visit.areas[key] = state
             visit.remaining = (visit.remaining or 0) + 1
         end
-        if not visit.areas[key] then
+        if state == "pending" or (mode == "screen" and state ~= "stored") then
             pending[#pending + 1] = {
                 key = key, number = number, pos = pos, complete = complete, sequence = data.order[key] or 0,
             }
@@ -342,6 +344,9 @@ local function measure(self, stage, areas, query, mode, clock, started_at)
     end
     self.guard_clear_pending = not write_guard(self, false)
 
+    if mode ~= "screen" then
+        for index = 1, attempted do finish_visit_area(visit, pending[index].key, "attempted") end
+    end
     if found_path then
         for _, result in ipairs(results) do
             local area, distances = result.area, result.distances
@@ -358,17 +363,24 @@ local function measure(self, stage, areas, query, mode, clock, started_at)
             if not area.complete then self.current.measured = self.current.measured + 1 end
             data.sequence = data.sequence + 1
             data.order[area.key] = data.sequence
+            finish_visit_area(visit, area.key, "stored")
         end
     end
     local stored = found_path and #results > 0
     if stored then self.dirty[stage] = true end
-    if mode ~= "screen" or found_path then
-        for index = 1, attempted do finish_visit_area(visit, pending[index].key) end
-    end
     return stored
 end
 
-function Store:measure(stage, areas, query)
+function Store:measure(stage, areas, query, map_camps)
+    if map_camps and not self.measuring_off then
+        local visit = start_visit(self, stage)
+        for number in pairs(areas) do
+            if visit.areas[tostring(number)] ~= "stored" then
+                self:record_camps(stage, map_camps(stage))
+                break
+            end
+        end
+    end
     return measure(self, stage, areas, query, "screen")
 end
 

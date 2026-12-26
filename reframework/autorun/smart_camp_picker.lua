@@ -130,9 +130,8 @@ local function measure_current_stage(started_at, ordinary_play)
 
     if ordinary_play then
         if next(areas) then
-            local camps, base_camp = game.built_camps(stage)
-            store:record_camps(stage, camps)
-            store:record_camps(stage, { base_camp })
+            store:record_camps(stage, game.built_camps(stage))
+            store:record_camps(stage, game.map_camps(stage))
         end
         store:measure_one(stage, areas, game.query, clock)
     else

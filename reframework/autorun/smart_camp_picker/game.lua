@@ -112,23 +112,22 @@ function game.quest_candidates(gui)
     return candidates
 end
 
+local function fast_travel_camp(entry)
+    local param = entry.Gm800:call("get_AaaUniqueParam")
+    local respawn, camp_set = param._IsEnableRespawn, param._IsEnableCampSet
+    if type(respawn) ~= "boolean" or type(camp_set) ~= "boolean" or not (respawn or camp_set) then return nil end
+
+    local beacon = entry.BeaconGimmick
+    return beacon:call("getExistStage"), plain_position(beacon:call("getPos"))
+end
+
 function game.fast_travel_camps(gui)
     local by_stage = {}
     local list = gui._FastTravelList
     if not list then return by_stage end
 
     for index = 0, list._size - 1 do
-        local ok, stage, pos = pcall(function()
-            local entry = list._items[index]
-            local param = entry.Gm800:call("get_AaaUniqueParam")
-            local respawn, camp_set = param._IsEnableRespawn, param._IsEnableCampSet
-            if type(respawn) ~= "boolean" or type(camp_set) ~= "boolean" or not (respawn or camp_set) then
-                return nil
-            end
-
-            local beacon = entry.BeaconGimmick
-            return beacon:call("getExistStage"), plain_position(beacon:call("getPos"))
-        end)
+        local ok, stage, pos = pcall(function() return fast_travel_camp(list._items[index]) end)
         if ok and game.valid_stage(stage) and pos then
             local camps = by_stage[stage] or {}
             camps[#camps + 1] = pos
@@ -138,11 +137,20 @@ function game.fast_travel_camps(gui)
     return by_stage
 end
 
-local function base_camp_position(gimmick_manager)
-    local ok, pos = pcall(function()
-        return plain_position(gimmick_manager:call("getBaseCampPos"))
+function game.map_camps(stage)
+    local camps = {}
+    local ok, list, count = pcall(function()
+        local map = sdk.get_managed_singleton("app.GUIManager"):get_MAP3D()
+        local entries = map:call("getFastTravelList(app.FieldDef.STAGE, System.Boolean)", stage, false)
+        if entries then return entries, entries:call("get_Count") end
     end)
-    if ok and pos and (pos.x ~= 0 or pos.y ~= 0 or pos.z ~= 0) then return pos end
+    if not ok or type(count) ~= "number" then return camps end
+
+    for index = 0, count - 1 do
+        local read, camp_stage, pos = pcall(function() return fast_travel_camp(list:call("get_Item", index)) end)
+        if read and camp_stage == stage and pos then camps[#camps + 1] = pos end
+    end
+    return camps
 end
 
 function game.built_camps(stage)
@@ -163,7 +171,7 @@ function game.built_camps(stage)
             if read_item and pos then camps[#camps + 1] = pos end
         end
     end
-    return camps, base_camp_position(gimmick_manager)
+    return camps
 end
 
 return game

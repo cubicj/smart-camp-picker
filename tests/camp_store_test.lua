@@ -655,3 +655,41 @@ end
 ordinary_play_crash_guard()
 ordinary_play_loading()
 ordinary_play_guard_and_storage()
+
+local function due_batches()
+    local io = memory_io({})
+    local store = camp_store.new(io)
+    local camps = {}
+    for index = 1, 30 do camps[index] = pos(index * 60) end
+    store:record_camps(0, camps)
+    local areas = { pos(1), pos(2), pos(3), pos(4), pos(5) }
+    local queried = {}
+    local function query(camp, area)
+        if camp.x == 60 then queried[#queried + 1] = area.x end
+        if area.x == 2 then return nil end
+        return 7
+    end
+
+    equal(store:needs_measuring(0), true, "a new visit is due")
+    equal(store:measure_due(0, areas, query, still_clock, 0), true, "a batch stores the areas it can")
+    equal(table.concat(queried, ","), "1,2,3", "a batch stops before exceeding the query budget")
+    queried = {}
+    store:measure_due(0, areas, query, still_clock, 0)
+    equal(table.concat(queried, ","), "4,5", "the next batch skips stored and failed areas")
+    equal(store:needs_measuring(0), false, "batches finish the visit")
+    queried = {}
+    equal(store:measure_due(0, areas, query, still_clock, 0), false, "a finished visit has no batch")
+    equal(#queried, 0, "a finished visit does not query")
+
+    store:needs_measuring(14)
+    store:measure_due(0, areas, query, function() return 0.002 end, 0)
+    equal(#queried, 1, "an expired time budget leaves one area per batch")
+    local files = { [state_path] = { version = 1, measuring = true } }
+    store = camp_store.new(memory_io(files))
+    store:record_camps(0, { pos(60) })
+    queried = {}
+    equal(store:measure_due(0, areas, query, still_clock, 0), false, "the crash guard blocks batches")
+    equal(#queried, 0, "a guarded batch never queries")
+end
+
+due_batches()

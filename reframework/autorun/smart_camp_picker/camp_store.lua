@@ -311,7 +311,7 @@ function Store:needs_measuring(stage)
     return not self.measuring_off and visit.remaining ~= 0
 end
 
-local function measure(self, stage, areas, query, clock, started_at, one)
+local function measure(self, stage, areas, query, clock, started_at, due_only)
     local data = get_stage(self, stage)
     local stage_key = tostring(math.tointeger(stage))
     local sequences = self.order[stage_key] or {}
@@ -328,7 +328,7 @@ local function measure(self, stage, areas, query, clock, started_at, one)
             visit.areas[key] = false
             visit.remaining = (visit.remaining or 0) + 1
         end
-        if not one or not visit.areas[key] then
+        if not due_only or not visit.areas[key] then
             pending[#pending + 1] = {
                 key = key, number = number, pos = pos, complete = complete, sequence = sequences[key] or 0,
             }
@@ -340,14 +340,16 @@ local function measure(self, stage, areas, query, clock, started_at, one)
     table.sort(pending, area_precedes)
     if not write_state(self, true) then return false end
 
-    local results, found_path, queries = {}, false, 0
+    local results, found_path, queries, attempted = {}, false, 0, 0
     for index, area in ipairs(pending) do
-        if index > 1 and (one or clock() - started_at >= TIME_BUDGET or queries + camp_count > QUERY_BUDGET) then
+        if index > 1 and (not started_at or clock() - started_at >= TIME_BUDGET
+            or queries + camp_count > QUERY_BUDGET) then
             break
         end
         local distances, area_found_path = measure_area(data.camps, area.pos, query)
         found_path = found_path or area_found_path
         queries = queries + camp_count
+        attempted = index
         if distances then results[#results + 1] = { area = area, distances = distances } end
     end
 
@@ -375,13 +377,20 @@ local function measure(self, stage, areas, query, clock, started_at, one)
         if #results > 0 then self.order[stage_key] = sequences end
     end
     local stored = found_path and #results > 0
-    if one and not stored then finish_visit_area(visit, pending[1].key) end
+    if due_only then
+        for index = 1, attempted do finish_visit_area(visit, pending[index].key) end
+    end
     self.state_pending = not write_state(self, false)
     return stored
 end
 
 function Store:measure(stage, areas, query, clock, started_at)
     return measure(self, stage, areas, query, clock, started_at, false)
+end
+
+function Store:measure_due(stage, areas, query, clock, started_at)
+    start_visit(self, stage)
+    return measure(self, stage, areas, query, clock, started_at, true)
 end
 
 function Store:measure_one(stage, areas, query, clock)

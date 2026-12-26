@@ -116,26 +116,31 @@ local function defer_ordinary_play()
     last_attempt = clock()
 end
 
-local function measure_current_stage(started_at, ordinary_play)
+local function measure_current_stage(started_at, trigger)
     if not game.query then return end
 
     local stage, manager = game.current_stage()
     if stage == nil then return end
 
     local needs_measuring = store:needs_measuring(stage)
-    if ordinary_play and not needs_measuring then return end
+    if trigger ~= "screen" and not needs_measuring then return end
 
     local areas = game.area_positions(stage, manager)
     if not areas then return end
 
-    if ordinary_play then
-        if next(areas) then
-            store:record_camps(stage, game.built_camps(stage))
-            store:record_camps(stage, game.map_camps(stage))
-        end
-        store:measure_one(stage, areas, game.query, clock)
-    else
+    if trigger == "screen" then
         store:measure(stage, areas, game.query, clock, started_at)
+        return
+    end
+
+    if next(areas) then
+        store:record_camps(stage, game.built_camps(stage))
+        store:record_camps(stage, game.map_camps(stage))
+    end
+    if trigger == "quest" then
+        store:measure_due(stage, areas, game.query, clock, started_at)
+    else
+        store:measure_one(stage, areas, game.query, clock)
     end
 end
 
@@ -143,7 +148,15 @@ local function collect_screen(record)
     local started_at = clock()
     collect(function()
         pcall(record)
-        pcall(measure_current_stage, started_at, false)
+        pcall(measure_current_stage, started_at, "screen")
+        store:flush()
+    end)
+end
+
+local function collect_playing(trigger)
+    local started_at = clock()
+    collect(function()
+        pcall(measure_current_stage, started_at, trigger)
         store:flush()
     end)
 end
@@ -332,12 +345,17 @@ pcall(function()
             local now = clock()
             if now - last_attempt >= 5 then
                 last_attempt = now
-                collect(function()
-                    pcall(measure_current_stage, now, true)
-                    store:flush()
-                end)
+                collect_playing("path")
             end
         end
+        return sdk.PreHookResult.CALL_ORIGINAL
+    end, nil)
+end)
+
+pcall(function()
+    local evQuestFlowChanged = find_method("app.MissionManager", "evQuestFlowChanged")
+    safe_hook(evQuestFlowChanged, function()
+        if config.enabled then collect_playing("quest") end
         return sdk.PreHookResult.CALL_ORIGINAL
     end, nil)
 end)

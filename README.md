@@ -15,7 +15,7 @@ Automatically picks the closest camp when accepting a quest, using navmesh dista
 
 ## How It Works
 
-The mod uses shipped walking distances right away. It measures distances on the current map a little at a time during ordinary play and when you open a quest or fast travel screen. Measured distances replace the shipped values once they cover the camps the mod needs to compare. On a new map, the game keeps its default base camp selected until the mod has measured distances for that quest during a visit.
+The mod uses shipped walking distances right away. It measures distances on the current map a little at a time during ordinary play. Opening a quest or fast travel screen measures all remaining areas on the current map in one pass. Measured distances replace the shipped values once they cover the camps the mod needs to compare. On a new map, the game keeps its default base camp selected until the mod has measured distances for that quest during a visit.
 
 The **Smart Camp Picker** menu shows measurement progress. **Reset collected data** clears those measurements so the mod can collect them again. The mod stores collected data in `<game folder>/reframework/data/SmartCampPicker/collected/`.
 

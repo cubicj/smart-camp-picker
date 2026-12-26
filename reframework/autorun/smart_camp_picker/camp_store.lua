@@ -286,7 +286,7 @@ local function start_visit(store, stage)
 end
 
 local function finish_visit_area(visit, key)
-    if visit and not visit.areas[key] then
+    if not visit.areas[key] then
         visit.areas[key] = true
         visit.remaining = visit.remaining - 1
     end
@@ -297,10 +297,10 @@ function Store:needs_measuring(stage)
     return not self.measuring_off and visit.remaining ~= 0
 end
 
-local function measure(self, stage, areas, query, clock, started_at, due_only)
+local function measure(self, stage, areas, query, mode, clock, started_at)
     local data = get_stage(self, stage)
     local pending = {}
-    local visit = self.visit and self.visit.stage == stage and self.visit
+    local visit = start_visit(self, stage)
     local camp_count, measured, total = #data.camps, 0, 0
     for number, pos in pairs(areas) do
         total = total + 1
@@ -308,11 +308,11 @@ local function measure(self, stage, areas, query, clock, started_at, due_only)
         local distances = data.areas[key]
         local complete = distances ~= nil and #distances == camp_count
         if complete then measured = measured + 1 end
-        if visit and camp_count > 0 and visit.areas[key] == nil then
+        if camp_count > 0 and visit.areas[key] == nil then
             visit.areas[key] = false
             visit.remaining = (visit.remaining or 0) + 1
         end
-        if not due_only or not visit.areas[key] then
+        if not visit.areas[key] then
             pending[#pending + 1] = {
                 key = key, number = number, pos = pos, complete = complete, sequence = data.order[key] or 0,
             }
@@ -330,8 +330,8 @@ local function measure(self, stage, areas, query, clock, started_at, due_only)
 
     local results, found_path, queries, attempted = {}, false, 0, 0
     for index, area in ipairs(pending) do
-        if index > 1 and (not started_at or clock() - started_at >= TIME_BUDGET
-            or queries + camp_count > QUERY_BUDGET) then
+        if index > 1 and (mode == "one" or (mode == "batch"
+            and (clock() - started_at >= TIME_BUDGET or queries + camp_count > QUERY_BUDGET))) then
             break
         end
         local distances, area_found_path = measure_area(data.camps, area.pos, query)
@@ -358,29 +358,26 @@ local function measure(self, stage, areas, query, clock, started_at, due_only)
             if not area.complete then self.current.measured = self.current.measured + 1 end
             data.sequence = data.sequence + 1
             data.order[area.key] = data.sequence
-            finish_visit_area(visit, area.key)
         end
     end
     local stored = found_path and #results > 0
     if stored then self.dirty[stage] = true end
-    if due_only then
+    if mode ~= "screen" or found_path then
         for index = 1, attempted do finish_visit_area(visit, pending[index].key) end
     end
     return stored
 end
 
-function Store:measure(stage, areas, query, clock, started_at)
-    return measure(self, stage, areas, query, clock, started_at, false)
+function Store:measure(stage, areas, query)
+    return measure(self, stage, areas, query, "screen")
 end
 
 function Store:measure_due(stage, areas, query, clock, started_at)
-    start_visit(self, stage)
-    return measure(self, stage, areas, query, clock, started_at, true)
+    return measure(self, stage, areas, query, "batch", clock, started_at)
 end
 
-function Store:measure_one(stage, areas, query, clock)
-    start_visit(self, stage)
-    return measure(self, stage, areas, query, clock, nil, true)
+function Store:measure_one(stage, areas, query)
+    return measure(self, stage, areas, query, "one")
 end
 
 function Store:status()
